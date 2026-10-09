@@ -1,0 +1,21 @@
+# KiCad: autosaves, backups, caches and per-user state
+*-backups/
+_autosave-*
+*.bak
+*.bck
+*-bak
+*.kicad_pcb-bak
+*.kicad_sch-bak
+*.tmp
+*.lck
+~*.lck
+*-cache
+fp-info-cache
+*-rescue.*
+*-save.*
+*.kicad_prl
+
+# Generated reports you don't need under version control
+*.rpt
+*.drc
+*.erc
