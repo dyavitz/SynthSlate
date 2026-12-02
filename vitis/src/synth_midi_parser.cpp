@@ -1,17 +1,34 @@
+/*
+ * Assembles MIDI channel messages from incoming bytes.
+ *
+ * The parser remembers running status so consecutive messages can share a
+ * status byte. MIDI real-time bytes can occur between the data bytes of a message.
+ */
+
 #include "synth_midi_parser.h"
 
 namespace synthslate {
 namespace {
 
+/*
+ * Selects one data byte for program change and channel pressure,
+ * and two data bytes for the other channel messages.
+ */
 static uint8_t messageDataLength(uint8_t status) {
     const uint8_t type = static_cast<uint8_t>(status & 0xF0U);
     return ((type == 0xC0U) || (type == 0xD0U)) ? 1U : 2U;
 }
 
-} // namespace
+}
 
+/*
+ * Initializes running status and partial-message data through reset().
+ */
 MidiStreamParser::MidiStreamParser() { reset(); }
 
+/*
+ * Clears the running status, saved bytes and current data count.
+ */
 void MidiStreamParser::reset() {
     runningStatus_ = 0U;
     data_[0] = 0U;
@@ -19,6 +36,11 @@ void MidiStreamParser::reset() {
     dataCount_ = 0U;
 }
 
+/*
+ * Real-time bytes preserve the message being assembled. A channel
+ * status starts a new message, and its status remains available after
+ * completion for subsequent running-status messages.
+ */
 bool MidiStreamParser::pushByte(uint8_t byte, MidiMessage *message) {
     if (message == 0) {
         return false;
@@ -47,4 +69,4 @@ bool MidiStreamParser::pushByte(uint8_t byte, MidiMessage *message) {
     return true;
 }
 
-} // namespace synthslate
+}

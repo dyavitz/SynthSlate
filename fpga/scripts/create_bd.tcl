@@ -1,277 +1,84 @@
+# Creates the Zynq processing system, AXI controls and FPGA audio connections.
+# The PS/IP configuration is derived from a Vivado 2024.2 block-design export.
+# create_proj.tcl supplies the RTL sources before calling this script.
 
-################################################################
-# This is a generated script based on design: design_1
-#
-# Though there are limitations about the generated script,
-# the main purpose of this utility is to make learning
-# IP Integrator Tcl commands easier.
-################################################################
+namespace eval ::synthslate_bd {}
 
-namespace eval _tcl {
-proc get_script_folder {} {
-   set script_path [file normalize [info script]]
-   set script_folder [file dirname $script_path]
-   return $script_folder
-}
-}
-variable script_folder
-set script_folder [_tcl::get_script_folder]
+# Checks the required IP and RTL references, then creates and saves design_1.
+proc ::synthslate_bd::create {} {
+    if {[llength [get_projects -quiet]] == 0} {
+        error "Run create_proj.tcl to create a project and add the HDL."
+    }
+    if {![string match {2024.2*} [version -short]]} {
+        error "This block design was exported from Vivado 2024.2."
+    }
+    if {[llength [get_files -quiet design_1.bd]] != 0} {
+        error "design_1 already exists. Generate a fresh project with create_proj.tcl."
+    }
 
-################################################################
-# Check if script is running in correct Vivado version.
-################################################################
-set scripts_vivado_version 2024.2
-set current_vivado_version [version -short]
+    foreach ip {
+        xilinx.com:ip:processing_system7:5.5
+        xilinx.com:ip:xlconstant:1.1
+        xilinx.com:ip:xlconcat:2.1
+        xilinx.com:ip:axi_gpio:2.0
+        xilinx.com:ip:smartconnect:1.0
+        xilinx.com:ip:xlslice:1.0
+        xilinx.com:ip:clk_wiz:6.0
+        xilinx.com:ip:proc_sys_reset:5.0
+    } {
+        if {[llength [get_ipdefs -all $ip]] == 0} {
+            error "Missing Vivado IP: $ip"
+        }
+    }
+    foreach ref {
+        i2s_audio_out synth_audio_core audio_reset_sync
+    } {
+        if {![can_resolve_reference $ref]} {
+            error "Can't find RTL module $ref. Check the sources and compile order."
+        }
+    }
 
-if { [string first $scripts_vivado_version $current_vivado_version] == -1 } {
-   puts ""
-   if { [string compare $scripts_vivado_version $current_vivado_version] > 0 } {
-      catch {common::send_gid_msg -ssname BD::TCL -id 2042 -severity "ERROR" " This script was generated using Vivado <$scripts_vivado_version> and is being run in <$current_vivado_version> of Vivado. Sourcing the script failed since it was created with a future version of Vivado."}
-
-   } else {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2041 -severity "ERROR" "This script was generated using Vivado <$scripts_vivado_version> and is being run in <$current_vivado_version> of Vivado. Please run the script in Vivado <$scripts_vivado_version> then open the design in Vivado <$current_vivado_version>. Upgrade the design by running \"Tools => Report => Report IP Status...\", then run write_bd_tcl to create an updated script."}
-
-   }
-
-   return 1
-}
-
-################################################################
-# START
-################################################################
-
-# To test this script, run the following commands from Vivado Tcl console:
-# source design_1_script.tcl
-
-
-# The design that will be created by this Tcl script contains the following 
-# module references:
-# i2s_audio_out, ps_midi_note_rx, note_to_phase_inc_8, oscillator_voice_bank, wavetable_morph_8read
-
-# Please add the sources of those modules before sourcing this Tcl script.
-
-# If there is no project opened, this script will create a
-# project, but make sure you do not have an existing project
-# <./myproj/project_1.xpr> in the current working folder.
-
-set list_projs [get_projects -quiet]
-if { $list_projs eq "" } {
-   create_project project_1 myproj -part xc7z007sclg400-1
-   set_property BOARD_PART digilentinc.com:cora-z7-07s:part0:1.1 [current_project]
+    create_bd_design design_1
+    current_bd_design design_1
+    current_bd_instance /
+    build_root
+    validate_bd_design
+    save_bd_design
+    return design_1
 }
 
-
-# CHANGE DESIGN NAME HERE
-variable design_name
-set design_name design_1
-
-# If you do not already have an existing IP Integrator design open,
-# you can create a design using the following command:
-#    create_bd_design $design_name
-
-# Creating design if needed
-set errMsg ""
-set nRet 0
-
-set cur_design [current_bd_design -quiet]
-set list_cells [get_bd_cells -quiet]
-
-if { ${design_name} eq "" } {
-   # USE CASES:
-   #    1) Design_name not set
-
-   set errMsg "Please set the variable <design_name> to a non-empty value."
-   set nRet 1
-
-} elseif { ${cur_design} ne "" && ${list_cells} eq "" } {
-   # USE CASES:
-   #    2): Current design opened AND is empty AND names same.
-   #    3): Current design opened AND is empty AND names diff; design_name NOT in project.
-   #    4): Current design opened AND is empty AND names diff; design_name exists in project.
-
-   if { $cur_design ne $design_name } {
-      common::send_gid_msg -ssname BD::TCL -id 2001 -severity "INFO" "Changing value of <design_name> from <$design_name> to <$cur_design> since current design is empty."
-      set design_name [get_property NAME $cur_design]
-   }
-   common::send_gid_msg -ssname BD::TCL -id 2002 -severity "INFO" "Constructing design in IPI design <$cur_design>..."
-
-} elseif { ${cur_design} ne "" && $list_cells ne "" && $cur_design eq $design_name } {
-   # USE CASES:
-   #    5) Current design opened AND has components AND same names.
-
-   set errMsg "Design <$design_name> already exists in your project, please set the variable <design_name> to another value."
-   set nRet 1
-} elseif { [get_files -quiet ${design_name}.bd] ne "" } {
-   # USE CASES: 
-   #    6) Current opened design, has components, but diff names, design_name exists in project.
-   #    7) No opened design, design_name exists in project.
-
-   set errMsg "Design <$design_name> already exists in your project, please set the variable <design_name> to another value."
-   set nRet 2
-
-} else {
-   # USE CASES:
-   #    8) No opened design, design_name not in project.
-   #    9) Current opened design, has components, but diff names, design_name not in project.
-
-   common::send_gid_msg -ssname BD::TCL -id 2003 -severity "INFO" "Currently there is no design <$design_name> in project, so creating one..."
-
-   create_bd_design $design_name
-
-   common::send_gid_msg -ssname BD::TCL -id 2004 -severity "INFO" "Making design <$design_name> as current_bd_design."
-   current_bd_design $design_name
-
+# Adds an instance of the requested RTL module to the block design.
+proc ::synthslate_bd::add_module {ref inst} {
+    if {[create_bd_cell -type module -reference $ref $inst] eq ""} {
+        error "Could not add $inst (RTL module $ref)."
+    }
 }
 
-common::send_gid_msg -ssname BD::TCL -id 2005 -severity "INFO" "Currently the variable <design_name> is equal to \"$design_name\"."
-
-if { $nRet != 0 } {
-   catch {common::send_gid_msg -ssname BD::TCL -id 2006 -severity "ERROR" $errMsg}
-   return $nRet
-}
-
-set bCheckIPsPassed 1
-##################################################################
-# CHECK IPs
-##################################################################
-set bCheckIPs 1
-if { $bCheckIPs == 1 } {
-   set list_check_ips "\ 
-xilinx.com:ip:processing_system7:5.5\
-xilinx.com:ip:xlconstant:1.1\
-xilinx.com:ip:xlconcat:2.1\
-xilinx.com:ip:axi_gpio:2.0\
-xilinx.com:ip:smartconnect:1.0\
-xilinx.com:ip:xlslice:1.0\
-xilinx.com:ip:clk_wiz:6.0\
-xilinx.com:ip:proc_sys_reset:5.0\
-xilinx.com:ip:util_vector_logic:2.0\
-"
-
-   set list_ips_missing ""
-   common::send_gid_msg -ssname BD::TCL -id 2011 -severity "INFO" "Checking if the following IPs exist in the project's IP catalog: $list_check_ips ."
-
-   foreach ip_vlnv $list_check_ips {
-      set ip_obj [get_ipdefs -all $ip_vlnv]
-      if { $ip_obj eq "" } {
-         lappend list_ips_missing $ip_vlnv
-      }
-   }
-
-   if { $list_ips_missing ne "" } {
-      catch {common::send_gid_msg -ssname BD::TCL -id 2012 -severity "ERROR" "The following IPs are not found in the IP Catalog:\n  $list_ips_missing\n\nResolution: Please add the repository containing the IP(s) to the project." }
-      set bCheckIPsPassed 0
-   }
-
-}
-
-##################################################################
-# CHECK Modules
-##################################################################
-set bCheckModules 1
-if { $bCheckModules == 1 } {
-   set list_check_mods "\ 
-i2s_audio_out\
-ps_midi_note_rx\
-note_to_phase_inc_8\
-oscillator_voice_bank\
-wavetable_morph_8read\
-"
-
-   set list_mods_missing ""
-   common::send_gid_msg -ssname BD::TCL -id 2020 -severity "INFO" "Checking if the following modules exist in the project's sources: $list_check_mods ."
-
-   foreach mod_vlnv $list_check_mods {
-      if { [can_resolve_reference $mod_vlnv] == 0 } {
-         lappend list_mods_missing $mod_vlnv
-      }
-   }
-
-   if { $list_mods_missing ne "" } {
-      catch {common::send_gid_msg -ssname BD::TCL -id 2021 -severity "ERROR" "The following module(s) are not found in the project: $list_mods_missing" }
-      common::send_gid_msg -ssname BD::TCL -id 2022 -severity "INFO" "Please add source files for the missing module(s) above."
-      set bCheckIPsPassed 0
-   }
-}
-
-if { $bCheckIPsPassed != 1 } {
-  common::send_gid_msg -ssname BD::TCL -id 2023 -severity "WARNING" "Will not continue with creation of design due to the error(s) above."
-  return 3
-}
-
-##################################################################
-# DESIGN PROCs
-##################################################################
-
-
-
-# Procedure to create entire design; Provide argument to make
-# procedure reusable. If parentCell is "", will use root.
-proc create_root_design { parentCell } {
-
-  variable script_folder
-  variable design_name
-
-  if { $parentCell eq "" } {
-     set parentCell [get_bd_cells /]
-  }
-
-  # Get object for parentCell
-  set parentObj [get_bd_cells $parentCell]
-  if { $parentObj == "" } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2090 -severity "ERROR" "Unable to find parent cell <$parentCell>!"}
-     return
-  }
-
-  # Make sure parentObj is hier blk
-  set parentType [get_property TYPE $parentObj]
-  if { $parentType ne "hier" } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2091 -severity "ERROR" "Parent <$parentObj> has TYPE = <$parentType>. Expected to be <hier>."}
-     return
-  }
-
-  # Save current instance; Restore later
-  set oldCurInst [current_bd_instance .]
-
-  # Set parent object as current
-  current_bd_instance $parentObj
-
-
-  # Create interface ports
+# Creates the external ports and PS/IP blocks, connects their signals and
+# assigns the two AXI GPIO address ranges.
+proc ::synthslate_bd::build_root {} {
   set DDR [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:ddrx_rtl:1.0 DDR ]
 
   set FIXED_IO [ create_bd_intf_port -mode Master -vlnv xilinx.com:display_processing_system7:fixedio_rtl:1.0 FIXED_IO ]
 
   set midi_uart [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:uart_rtl:1.0 midi_uart ]
 
-
-  # Create ports
   set clk [ create_bd_port -dir I -type clk -freq_hz 125000000 clk ]
   set mclk [ create_bd_port -dir O -from 1 -to 0 mclk ]
   set sclk [ create_bd_port -dir O -from 1 -to 0 sclk ]
   set ws [ create_bd_port -dir O -from 1 -to 0 ws ]
   set sd_tx [ create_bd_port -dir O sd_tx ]
-  set ck_io0_SCK [ create_bd_port -dir O ck_io0_SCK ]
-  set ck_io1_MOSI [ create_bd_port -dir O ck_io1_MOSI ]
-  set ck_io2_DC [ create_bd_port -dir O -from 0 -to 0 ck_io2_DC ]
-  set ck_io3_RST [ create_bd_port -dir O -from 0 -to 0 ck_io3_RST ]
-  set ck_io4_CS [ create_bd_port -dir O ck_io4_CS ]
-  set ck_io7_TOUCH_IRQ [ create_bd_port -dir I -from 0 -to 0 ck_io7_TOUCH_IRQ ]
-  set ck_io6_TOUCH_CS [ create_bd_port -dir O ck_io6_TOUCH_CS ]
-  set ck_io5_TOUCH_MISO [ create_bd_port -dir I ck_io5_TOUCH_MISO ]
+  set ck_io37_SCK [ create_bd_port -dir O ck_io37_SCK ]
+  set ck_io38_MOSI [ create_bd_port -dir O ck_io38_MOSI ]
+  set ck_io39_DC [ create_bd_port -dir O -from 0 -to 0 ck_io39_DC ]
+  set ck_io40_RST [ create_bd_port -dir O -from 0 -to 0 ck_io40_RST ]
+  set ck_io41_CS [ create_bd_port -dir O ck_io41_CS ]
+  set ck_io34_TOUCH_IRQ [ create_bd_port -dir I -from 0 -to 0 ck_io34_TOUCH_IRQ ]
+  set ck_io36_TOUCH_CS [ create_bd_port -dir O ck_io36_TOUCH_CS ]
+  set ck_io35_TOUCH_MISO [ create_bd_port -dir I ck_io35_TOUCH_MISO ]
 
-  # Create instance: i2s_audio_out_0, and set properties
-  set block_name i2s_audio_out
-  set block_cell_name i2s_audio_out_0
-  if { [catch {set i2s_audio_out_0 [create_bd_cell -type module -reference $block_name $block_cell_name] } errmsg] } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2095 -severity "ERROR" "Unable to add referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   } elseif { $i2s_audio_out_0 eq "" } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2096 -severity "ERROR" "Unable to referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   }
-  
-  # Create instance: processing_system7_0, and set properties
+  add_module i2s_audio_out i2s_audio_out_0
+
   set processing_system7_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:processing_system7:5.5 processing_system7_0 ]
   set_property -dict [list \
     CONFIG.PCW_ACT_APU_PERIPHERAL_FREQMHZ {650.000000} \
@@ -619,34 +426,23 @@ proc create_root_design { parentCell } {
     CONFIG.PCW_USE_M_AXI_GP0 {1} \
   ] $processing_system7_0
 
-
-  # Create instance: pull_down, and set properties
   set pull_down [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 pull_down ]
   set_property CONFIG.CONST_VAL {0} $pull_down
 
-
-  # Create instance: touch_gpio_i_concat, and set properties
   set touch_gpio_i_concat [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlconcat:2.1 touch_gpio_i_concat ]
   set_property CONFIG.NUM_PORTS {3} $touch_gpio_i_concat
 
-
-  # Create instance: axi_gpio_midi, and set properties
   set axi_gpio_midi [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 axi_gpio_midi ]
   set_property CONFIG.C_ALL_OUTPUTS {1} $axi_gpio_midi
 
-
-  # Create instance: axi_smc, and set properties
   set axi_smc [ create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 axi_smc ]
   set_property -dict [list \
     CONFIG.NUM_MI {2} \
     CONFIG.NUM_SI {1} \
   ] $axi_smc
 
-
-  # Create instance: pull_up, and set properties
   set pull_up [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 pull_up ]
 
-  # Create instance: slice_display_dc, and set properties
   set slice_display_dc [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlslice:1.0 slice_display_dc ]
   set_property -dict [list \
     CONFIG.DIN_FROM {1} \
@@ -654,13 +450,9 @@ proc create_root_design { parentCell } {
     CONFIG.DIN_WIDTH {3} \
   ] $slice_display_dc
 
-
-  # Create instance: slice_display_rst, and set properties
   set slice_display_rst [ create_bd_cell -type ip -vlnv xilinx.com:ip:xlslice:1.0 slice_display_rst ]
   set_property CONFIG.DIN_WIDTH {3} $slice_display_rst
 
-
-  # Create instance: axi_gpio_wavetable, and set properties
   set axi_gpio_wavetable [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 axi_gpio_wavetable ]
   set_property -dict [list \
     CONFIG.C_ALL_INPUTS_2 {1} \
@@ -668,75 +460,31 @@ proc create_root_design { parentCell } {
     CONFIG.C_IS_DUAL {1} \
   ] $axi_gpio_wavetable
 
+  set clock_board_props {}
+  if {[get_property BOARD_PART [current_project]] ne ""} {
+    set clock_board_props {CONFIG.CLK_IN1_BOARD_INTERFACE sys_clock}
+  }
 
-  # Create instance: ps_midi_note_rx_0, and set properties
-  set block_name ps_midi_note_rx
-  set block_cell_name ps_midi_note_rx_0
-  if { [catch {set ps_midi_note_rx_0 [create_bd_cell -type module -reference $block_name $block_cell_name] } errmsg] } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2095 -severity "ERROR" "Unable to add referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   } elseif { $ps_midi_note_rx_0 eq "" } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2096 -severity "ERROR" "Unable to referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   }
-  
-  # Create instance: note_to_phase_inc_8_0, and set properties
-  set block_name note_to_phase_inc_8
-  set block_cell_name note_to_phase_inc_8_0
-  if { [catch {set note_to_phase_inc_8_0 [create_bd_cell -type module -reference $block_name $block_cell_name] } errmsg] } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2095 -severity "ERROR" "Unable to add referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   } elseif { $note_to_phase_inc_8_0 eq "" } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2096 -severity "ERROR" "Unable to referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   }
-  
-  # Create instance: clk_wiz_0, and set properties
   set clk_wiz_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:6.0 clk_wiz_0 ]
   set_property -dict [list \
     CONFIG.CLKIN1_JITTER_PS {80.0} \
     CONFIG.CLKOUT1_JITTER {473.813} \
     CONFIG.CLKOUT1_PHASE_ERROR {351.816} \
     CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {12.288} \
-    CONFIG.CLK_IN1_BOARD_INTERFACE {sys_clock} \
+    {*}$clock_board_props \
+    CONFIG.PRIM_IN_FREQ {125.000} \
     CONFIG.MMCM_CLKFBOUT_MULT_F {42.750} \
     CONFIG.MMCM_CLKIN1_PERIOD {8.000} \
     CONFIG.MMCM_CLKOUT0_DIVIDE_F {62.125} \
     CONFIG.MMCM_DIVCLK_DIVIDE {7} \
   ] $clk_wiz_0
 
-
-  # Create instance: rst_ps7_0_100M, and set properties
   set rst_ps7_0_100M [ create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ps7_0_100M ]
 
-  # Create instance: audio_reset_and, and set properties
-  set audio_reset_and [ create_bd_cell -type ip -vlnv xilinx.com:ip:util_vector_logic:2.0 audio_reset_and ]
-  set_property CONFIG.C_SIZE {1} $audio_reset_and
+  add_module audio_reset_sync audio_reset_sync_0
 
+  add_module synth_audio_core synth_audio_core_0
 
-  # Create instance: oscillator_voice_bank_0, and set properties
-  set block_name oscillator_voice_bank
-  set block_cell_name oscillator_voice_bank_0
-  if { [catch {set oscillator_voice_bank_0 [create_bd_cell -type module -reference $block_name $block_cell_name] } errmsg] } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2095 -severity "ERROR" "Unable to add referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   } elseif { $oscillator_voice_bank_0 eq "" } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2096 -severity "ERROR" "Unable to referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   }
-  
-  # Create instance: wavetable_morph_8read_0, and set properties
-  set block_name wavetable_morph_8read
-  set block_cell_name wavetable_morph_8read_0
-  if { [catch {set wavetable_morph_8read_0 [create_bd_cell -type module -reference $block_name $block_cell_name] } errmsg] } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2095 -severity "ERROR" "Unable to add referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   } elseif { $wavetable_morph_8read_0 eq "" } {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2096 -severity "ERROR" "Unable to referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
-     return 1
-   }
-  
-  # Create interface connections
   connect_bd_intf_net -intf_net axi_smc_M00_AXI [get_bd_intf_pins axi_gpio_midi/S_AXI] [get_bd_intf_pins axi_smc/M00_AXI]
   connect_bd_intf_net -intf_net axi_smc_M01_AXI [get_bd_intf_pins axi_smc/M01_AXI] [get_bd_intf_pins axi_gpio_wavetable/S_AXI]
   connect_bd_intf_net -intf_net processing_system7_0_DDR [get_bd_intf_ports DDR] [get_bd_intf_pins processing_system7_0/DDR]
@@ -744,91 +492,71 @@ proc create_root_design { parentCell } {
   connect_bd_intf_net -intf_net processing_system7_0_M_AXI_GP0 [get_bd_intf_pins processing_system7_0/M_AXI_GP0] [get_bd_intf_pins axi_smc/S00_AXI]
   connect_bd_intf_net -intf_net processing_system7_0_UART_1 [get_bd_intf_ports midi_uart] [get_bd_intf_pins processing_system7_0/UART_1]
 
-  # Create port connections
-  connect_bd_net -net SPI0_MISO_I_0_1  [get_bd_ports ck_io5_TOUCH_MISO] \
+  connect_bd_net -net SPI0_MISO_I_0_1  [get_bd_ports ck_io35_TOUCH_MISO] \
   [get_bd_pins processing_system7_0/SPI0_MISO_I]
-  connect_bd_net -net audio_reset_and_Res  [get_bd_pins audio_reset_and/Res] \
+  connect_bd_net -net audio_reset_n  [get_bd_pins audio_reset_sync_0/o_audio_reset_n] \
   [get_bd_pins i2s_audio_out_0/i_reset_n] \
-  [get_bd_pins ps_midi_note_rx_0/i_reset_n] \
-  [get_bd_pins oscillator_voice_bank_0/i_reset_n] \
-  [get_bd_pins wavetable_morph_8read_0/i_audio_reset_n]
+  [get_bd_pins synth_audio_core_0/i_audio_reset_n]
   connect_bd_net -net axi_gpio_wavetable_gpio_io_o  [get_bd_pins axi_gpio_wavetable/gpio_io_o] \
-  [get_bd_pins wavetable_morph_8read_0/i_command_word]
-  connect_bd_net -net ck_io7_TOUCH_IRQ_1  [get_bd_ports ck_io7_TOUCH_IRQ] \
+  [get_bd_pins synth_audio_core_0/i_table_word]
+  connect_bd_net -net ck_io7_TOUCH_IRQ_1  [get_bd_ports ck_io34_TOUCH_IRQ] \
   [get_bd_pins touch_gpio_i_concat/In2]
   connect_bd_net -net clk_1  [get_bd_ports clk] \
   [get_bd_pins clk_wiz_0/clk_in1]
   connect_bd_net -net clk_wiz_0_clk_out1  [get_bd_pins clk_wiz_0/clk_out1] \
   [get_bd_pins i2s_audio_out_0/i_mclk] \
-  [get_bd_pins ps_midi_note_rx_0/i_clk] \
-  [get_bd_pins oscillator_voice_bank_0/i_clk] \
-  [get_bd_pins wavetable_morph_8read_0/i_audio_clk]
+  [get_bd_pins synth_audio_core_0/i_audio_clk] \
+  [get_bd_pins audio_reset_sync_0/i_audio_clk]
   connect_bd_net -net clk_wiz_0_locked  [get_bd_pins clk_wiz_0/locked] \
-  [get_bd_pins audio_reset_and/Op1]
+  [get_bd_pins audio_reset_sync_0/i_clock_locked_a]
   connect_bd_net -net cntrl_and_io_ck_io2_DC  [get_bd_pins slice_display_dc/Dout] \
-  [get_bd_ports ck_io2_DC]
+  [get_bd_ports ck_io39_DC]
   connect_bd_net -net cntrl_and_io_ck_io3_RST  [get_bd_pins slice_display_rst/Dout] \
-  [get_bd_ports ck_io3_RST]
+  [get_bd_ports ck_io40_RST]
   connect_bd_net -net cntrl_and_io_dout1  [get_bd_pins touch_gpio_i_concat/dout] \
   [get_bd_pins processing_system7_0/GPIO_I]
   connect_bd_net -net cntrl_and_io_midi_io_o  [get_bd_pins axi_gpio_midi/gpio_io_o] \
-  [get_bd_pins ps_midi_note_rx_0/i_ps_event_word_a]
+  [get_bd_pins synth_audio_core_0/i_midi_word]
   connect_bd_net -net i2s_audio_out_0_mclk  [get_bd_pins i2s_audio_out_0/o_mclk] \
   [get_bd_ports mclk]
   connect_bd_net -net i2s_audio_out_0_o_sample_tick  [get_bd_pins i2s_audio_out_0/o_sample_tick] \
-  [get_bd_pins oscillator_voice_bank_0/i_sample_tick] \
-  [get_bd_pins wavetable_morph_8read_0/i_sample_tick]
+  [get_bd_pins synth_audio_core_0/i_sample_tick]
   connect_bd_net -net i2s_audio_out_0_sclk  [get_bd_pins i2s_audio_out_0/o_sclk] \
   [get_bd_ports sclk]
   connect_bd_net -net i2s_audio_out_0_sd_tx  [get_bd_pins i2s_audio_out_0/o_sd_tx] \
   [get_bd_ports sd_tx]
   connect_bd_net -net i2s_audio_out_0_ws  [get_bd_pins i2s_audio_out_0/o_ws] \
   [get_bd_ports ws]
-  connect_bd_net -net note_to_phase_inc_8_0_o_phase_inc_bus  [get_bd_pins note_to_phase_inc_8_0/o_phase_inc_bus] \
-  [get_bd_pins oscillator_voice_bank_0/i_phase_inc_bus]
-  connect_bd_net -net oscillator_voice_bank_0_o_mixed_sample  [get_bd_pins oscillator_voice_bank_0/o_mixed_sample] \
+  connect_bd_net -net synth_audio_core_0_o_audio_sample  [get_bd_pins synth_audio_core_0/o_audio_sample] \
   [get_bd_pins i2s_audio_out_0/i_audio_sample]
-  connect_bd_net -net oscillator_voice_bank_0_o_wavetable_addr_bus  [get_bd_pins oscillator_voice_bank_0/o_wavetable_addr_bus] \
-  [get_bd_pins wavetable_morph_8read_0/i_read_addr_bus]
   connect_bd_net -net processing_system7_0_FCLK_CLK0  [get_bd_pins processing_system7_0/FCLK_CLK0] \
   [get_bd_pins processing_system7_0/M_AXI_GP0_ACLK] \
   [get_bd_pins axi_gpio_midi/s_axi_aclk] \
   [get_bd_pins axi_smc/aclk] \
   [get_bd_pins axi_gpio_wavetable/s_axi_aclk] \
   [get_bd_pins rst_ps7_0_100M/slowest_sync_clk] \
-  [get_bd_pins wavetable_morph_8read_0/i_ctrl_clk]
+  [get_bd_pins synth_audio_core_0/i_ctrl_clk]
   connect_bd_net -net processing_system7_0_FCLK_RESET0_N  [get_bd_pins processing_system7_0/FCLK_RESET0_N] \
   [get_bd_pins rst_ps7_0_100M/ext_reset_in] \
-  [get_bd_pins audio_reset_and/Op2]
+  [get_bd_pins audio_reset_sync_0/i_ps_reset_n]
   connect_bd_net -net processing_system7_0_GPIO_O  [get_bd_pins processing_system7_0/GPIO_O] \
   [get_bd_pins slice_display_dc/Din] \
   [get_bd_pins slice_display_rst/Din]
   connect_bd_net -net processing_system7_0_SPI0_MOSI_O  [get_bd_pins processing_system7_0/SPI0_MOSI_O] \
-  [get_bd_ports ck_io1_MOSI]
+  [get_bd_ports ck_io38_MOSI]
   connect_bd_net -net processing_system7_0_SPI0_SCLK_O  [get_bd_pins processing_system7_0/SPI0_SCLK_O] \
-  [get_bd_ports ck_io0_SCK]
+  [get_bd_ports ck_io37_SCK]
   connect_bd_net -net processing_system7_0_SPI0_SS1_O  [get_bd_pins processing_system7_0/SPI0_SS1_O] \
-  [get_bd_ports ck_io6_TOUCH_CS]
+  [get_bd_ports ck_io36_TOUCH_CS]
   connect_bd_net -net processing_system7_0_SPI0_SS_O  [get_bd_pins processing_system7_0/SPI0_SS_O] \
-  [get_bd_ports ck_io4_CS]
-  connect_bd_net -net ps_midi_note_rx_0_o_note_bus  [get_bd_pins ps_midi_note_rx_0/o_note_bus] \
-  [get_bd_pins note_to_phase_inc_8_0/i_note_bus]
-  connect_bd_net -net ps_midi_note_rx_0_o_voice_active  [get_bd_pins ps_midi_note_rx_0/o_voice_active] \
-  [get_bd_pins note_to_phase_inc_8_0/i_voice_active] \
-  [get_bd_pins oscillator_voice_bank_0/i_voice_active]
+  [get_bd_ports ck_io41_CS]
   connect_bd_net -net rst_ps7_0_100M_interconnect_aresetn  [get_bd_pins rst_ps7_0_100M/interconnect_aresetn] \
   [get_bd_pins axi_smc/aresetn]
   connect_bd_net -net rst_ps7_0_100M_peripheral_aresetn  [get_bd_pins rst_ps7_0_100M/peripheral_aresetn] \
   [get_bd_pins axi_gpio_midi/s_axi_aresetn] \
   [get_bd_pins axi_gpio_wavetable/s_axi_aresetn] \
-  [get_bd_pins wavetable_morph_8read_0/i_ctrl_reset_n]
-  connect_bd_net -net wavetable_morph_8read_0_o_master_gain  [get_bd_pins wavetable_morph_8read_0/o_master_gain] \
-  [get_bd_pins oscillator_voice_bank_0/i_master_gain]
-  connect_bd_net -net wavetable_morph_8read_0_o_phase_reset  [get_bd_pins wavetable_morph_8read_0/o_phase_reset] \
-  [get_bd_pins oscillator_voice_bank_0/i_phase_reset]
-  connect_bd_net -net wavetable_morph_8read_0_o_read_data_bus  [get_bd_pins wavetable_morph_8read_0/o_read_data_bus] \
-  [get_bd_pins oscillator_voice_bank_0/i_wavetable_data_bus]
-  connect_bd_net -net wavetable_morph_8read_0_o_status_word  [get_bd_pins wavetable_morph_8read_0/o_status_word] \
+  [get_bd_pins synth_audio_core_0/i_ctrl_reset_n]
+  connect_bd_net -net synth_audio_core_0_o_table_status  [get_bd_pins synth_audio_core_0/o_table_status] \
   [get_bd_pins axi_gpio_wavetable/gpio2_io_i]
   connect_bd_net -net xlconstant_0_dout  [get_bd_pins pull_down/dout] \
   [get_bd_pins processing_system7_0/SPI0_MOSI_I] \
@@ -841,24 +569,8 @@ proc create_root_design { parentCell } {
   [get_bd_pins processing_system7_0/SPI0_SS_I] \
   [get_bd_pins i2s_audio_out_0/i_enable]
 
-  # Create address segments
   assign_bd_address -offset 0x41200000 -range 0x00010000 -target_address_space [get_bd_addr_spaces processing_system7_0/Data] [get_bd_addr_segs axi_gpio_midi/S_AXI/Reg] -force
   assign_bd_address -offset 0x41210000 -range 0x00010000 -target_address_space [get_bd_addr_spaces processing_system7_0/Data] [get_bd_addr_segs axi_gpio_wavetable/S_AXI/Reg] -force
-
-
-  # Restore current instance
-  current_bd_instance $oldCurInst
-
-  validate_bd_design
-  save_bd_design
 }
-# End of create_root_design()
 
-
-##################################################################
-# MAIN FLOW
-##################################################################
-
-create_root_design ""
-
-
+::synthslate_bd::create

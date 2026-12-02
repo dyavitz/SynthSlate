@@ -1,1 +1,5 @@
-SynthSlate_v1_0/
+# Generated project folders; RTL, constraints and scripts stay tracked.
+SynthSlate_v*/
+.Xil/
+*.jou
+*.log

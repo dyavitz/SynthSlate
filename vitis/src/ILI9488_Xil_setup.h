@@ -1,20 +1,11 @@
 /*
-This is a user-defined header, which specifies ILI9488_Xil library settings
-for given application.
+ * Selects the PS SPI and PS GPIO drivers for the ILI9488 display connection.
+ * These definitions configure the display library for the Cora Z7 application.
+ *
+ * Configuration header from: https://github.com/viktor-nikolov/ILI9488-Xilinx
+ */
 
-YOU NEED TO REVIEW AND MODIFY SETTINGS BELOW TO SUIT THE HW DESIGN USED.
-
-Most importantly, the type of SPI and GPIO used needs to be configured.
-There are following options on Xilinx Zynq SoC and FPGA:
-
-SPI:
-1. SPI of Zynq Processing Systems is used.
-2. AXI Quad SPI IP is used.
-
-GPIO:
-1. EMIO GPIO of Zynq Processing Systems is used.
-2. AXI GPIO IP is used.
-
+/*
 BSD 2-Clause License:
 
 Copyright (c) 2023 Viktor Nikolov for porting to AMD Xilinx SoCs
@@ -39,6 +30,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
+
 
 
 #ifndef _ILI9488_XIL_setup_H

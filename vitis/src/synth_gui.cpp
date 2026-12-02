@@ -1,9 +1,18 @@
+/*
+ * Implements waveform editing and the touchscreen controls.
+ *
+ * The GUI records drawing strokes, displays processed waveforms and responds
+ * to envelope, morph, playback and preset controls. Callback functions connect
+ * these actions to the FPGA adapter and SD storage.
+ */
+
 #include "synth_gui.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "synth_board_config.h"
+#include "synth_performance.h"
 
 namespace synthslate {
 namespace {
@@ -15,6 +24,8 @@ static const int16_t kToolButtonX = 156;
 static const int16_t kToolButtonWidth = 64;
 static const int16_t kSpanButtonX = 226;
 static const int16_t kSpanButtonWidth = 54;
+static const int16_t kVelocityButtonX = 386;
+static const int16_t kVelocityButtonWidth = 86;
 static const int16_t kModeButtonY = 4;
 static const int16_t kModeButtonHeight = 24;
 
@@ -46,6 +57,7 @@ static const int16_t kStatusHeight = 31;
 static const int16_t kMorphTrackX = 32;
 static const int16_t kMorphTrackWidth = 416;
 static const int16_t kMorphTrackY = 301;
+static const uint8_t kMorphPreviewSettlePolls = 6U;
 
 static const uint16_t kColorBackground = 0x0841;
 static const uint16_t kColorHeader = 0x10A3;
@@ -62,6 +74,9 @@ static const uint16_t kColorOrange = ILI9488_ORANGE;
 static const uint16_t kColorRed = 0xF9A8;
 static const uint16_t kColorGreen = ILI9488_GREEN;
 
+/*
+ * Limits a screen coordinate to the supplied inclusive bounds.
+ */
 static int16_t clampCoordinate(int16_t value, int16_t low, int16_t high) {
     if (value < low) {
         return low;
@@ -72,10 +87,16 @@ static int16_t clampCoordinate(int16_t value, int16_t low, int16_t high) {
     return value;
 }
 
+/*
+ * Calculates the center of one ADSR slider from the layout constants.
+ */
 static uint16_t sliderCenterX(uint8_t index) {
     return static_cast<uint16_t>(337U + (38U * index));
 }
 
+/*
+ * Tests the left/top inclusive and right/bottom exclusive rectangle bounds.
+ */
 static bool pointInRect(
     int16_t x,
     int16_t y,
@@ -87,6 +108,9 @@ static bool pointInRect(
            (y >= top) && (y < (top + height));
 }
 
+/*
+ * Formats a slider label as milliseconds, seconds or sustain percent.
+ */
 static void formatEnvelopeValue(
     const EnvelopeSettings &envelope,
     uint8_t index,
@@ -111,8 +135,11 @@ static void formatEnvelopeValue(
     }
 }
 
-} // namespace
+}
 
+/*
+ * Initializes the endpoint arrays, control values and gesture-tracking fields.
+ */
 SynthGui::SynthGui(ILI9488 &display)
     : display_(display),
       strokePointCount_(0U),
@@ -122,12 +149,16 @@ SynthGui::SynthGui(ILI9488 &display)
       drawingTool_(DRAW_TOOL_FREE),
       spanMode_(SPAN_MODE_FIT),
       begun_(false),
-      plReady_(false),
+      velocityEnabled_(true),
+      envelopeSynced_(false),
       auditionEnabled_(false),
       previousPressed_(false),
       activeTarget_(TARGET_NONE),
       showMorphPreview_(false),
-      lastMorphPreviewBucket_(0xFFFFU),
+      morphPreviewDelay_(0U),
+      lastTouchMorphStep_(0xFFFFU),
+      lastMorphKnobX_(-1),
+      lastMorphPercent_(-1),
       strokeHasPoint_(false),
       strokeLastX_(0),
       strokeLastY_(0) {
@@ -146,6 +177,10 @@ SynthGui::SynthGui(ILI9488 &display)
     envelope_.decayMs = 250U;
     envelope_.sustainPercent = 75U;
     envelope_.releaseMs = 500U;
+    envelopePositions_[0] = adsrPercentFromTime(envelope_.attackMs);
+    envelopePositions_[1] = adsrPercentFromTime(envelope_.decayMs);
+    envelopePositions_[2] = envelope_.sustainPercent;
+    envelopePositions_[3] = adsrPercentFromTime(envelope_.releaseMs);
 
     makeDefaultWaveform(editWaveforms_[0]);
     conditionWaveform(editWaveforms_[0], wavetable_.frames[0]);
@@ -156,6 +191,10 @@ SynthGui::SynthGui(ILI9488 &display)
     status_[sizeof(status_) - 1U] = '\0';
 }
 
+/*
+ * Sets landscape rotation when needed, queries preset availability
+ * and draws the interface.
+ */
 void SynthGui::begin() {
     if ((display_.width() != kScreenWidth) ||
         (display_.height() != kScreenHeight)) {
@@ -170,17 +209,27 @@ void SynthGui::begin() {
     }
 }
 
+/*
+ * Copies the callback function pointers and their context.
+ */
 void SynthGui::setCallbacks(const GuiCallbacks &callbacks) {
     callbacks_ = callbacks;
 }
 
-void SynthGui::setPlReady(bool ready) {
-    plReady_ = ready;
+/*
+ * Stores the enabled value and redraws the button after GUI startup.
+ */
+void SynthGui::setVelocityState(bool enabled) {
+    velocityEnabled_ = enabled;
     if (begun_) {
-        drawHeader();
+        drawVelocityButton();
     }
 }
 
+/*
+ * Copies and terminates the status string, calls the status callback
+ * and updates the footer when it is displaying messages.
+ */
 void SynthGui::setStatus(const char *message) {
     if (message == 0) {
         return;
@@ -195,10 +244,17 @@ void SynthGui::setStatus(const char *message) {
     }
 }
 
+/*
+ * Calls the ordered endpoint-upload routine with status reporting enabled.
+ */
 void SynthGui::forceApply() {
     uploadAllEndpoints(true);
 }
 
+/*
+ * Records the initial control target and processes movement through
+ * that target until release. A completed drawing triggers stroke processing.
+ */
 void SynthGui::handleTouch(int16_t x, int16_t y, bool pressed) {
     if (!begun_) {
         return;
@@ -220,6 +276,7 @@ void SynthGui::handleTouch(int16_t x, int16_t y, bool pressed) {
                    (activeTarget_ <= TARGET_RELEASE)) {
             updateEnvelopeFromTouch(activeTarget_, y);
         } else if (activeTarget_ == TARGET_MORPH) {
+            lastTouchMorphStep_ = 0xFFFFU;
             updateMorphFromTouch(x);
         } else {
             handleButton(activeTarget_);
@@ -238,9 +295,12 @@ void SynthGui::handleTouch(int16_t x, int16_t y, bool pressed) {
             finishWaveformStroke();
         } else if ((activeTarget_ >= TARGET_ATTACK) &&
                    (activeTarget_ <= TARGET_RELEASE)) {
-            setStatus("ADSR UPDATED - PL SUPPORT LATER");
+            setStatus(envelopeSynced_ ? "PL ADSR UPDATED" :
+                                        "PL ADSR UPDATE FAILED");
         } else if (activeTarget_ == TARGET_MORPH) {
-            refreshMorphPreview(true);
+            if (morphPreviewDelay_ != 0U) {
+                morphPreviewDelay_ = 1U;
+            }
         }
         activeTarget_ = TARGET_NONE;
     }
@@ -248,6 +308,9 @@ void SynthGui::handleTouch(int16_t x, int16_t y, bool pressed) {
     previousPressed_ = pressed;
 }
 
+/*
+ * Draws the panels in their screen layout order.
+ */
 void SynthGui::drawWholeScreen() {
     display_.fillScreen(kColorBackground);
     drawHeader();
@@ -257,6 +320,9 @@ void SynthGui::drawWholeScreen() {
     drawStatusArea();
 }
 
+/*
+ * Places the drawing-tool and span buttons beside the title.
+ */
 void SynthGui::drawHeader() {
     display_.fillRect(0, 0, kScreenWidth, kHeaderHeight, kColorHeader);
     display_.drawFastHLine(0, kHeaderHeight - 1, kScreenWidth, kColorCyan);
@@ -270,15 +336,21 @@ void SynthGui::drawHeader() {
                spanMode_ == SPAN_MODE_FIT ? "FIT" : "ABS",
                true, kColorOrange);
 
-    char frameText[16];
-    snprintf(frameText, sizeof(frameText), "%u FRAME%s",
-             wavetable_.frameCount,
-             (wavetable_.frameCount == 1U) ? "" : "S");
-    drawText(290, 12, frameText, kColorMuted, kColorHeader, 1U);
-    drawText(408, 12, plReady_ ? "PL READY" : "PL OPEN",
-             plReady_ ? kColorGreen : kColorOrange, kColorHeader, 1U);
+    drawVelocityButton();
 }
 
+/*
+ * Updates the button rectangle using the enabled-state colors.
+ */
+void SynthGui::drawVelocityButton() {
+    drawButton(kVelocityButtonX, kModeButtonY, kVelocityButtonWidth,
+               kModeButtonHeight, velocityEnabled_ ? "VEL ON" : "VEL OFF",
+               velocityEnabled_, kColorGreen);
+}
+
+/*
+ * Draws the frame title, grid, selected trace and A/B tabs.
+ */
 void SynthGui::drawWaveformPanel() {
     display_.fillRoundRect(kWavePanelX, kWavePanelY, kWavePanelWidth,
                            kWavePanelHeight, 5, kColorPanel);
@@ -291,6 +363,9 @@ void SynthGui::drawWaveformPanel() {
     drawWaveformPlot();
 }
 
+/*
+ * Restores the plot background and amplitude/phase reference lines.
+ */
 void SynthGui::drawWaveformGrid() {
     display_.fillRect(kWavePlotX, kWavePlotY, kWavePlotWidth,
                       kWavePlotHeight, kColorPlot);
@@ -310,11 +385,17 @@ void SynthGui::drawWaveformGrid() {
     }
 }
 
+/*
+ * Clears and redraws the plot rectangle.
+ */
 void SynthGui::drawWaveformPlot() {
     drawWaveformGrid();
     drawWaveformTrace();
 }
 
+/*
+ * Highlights the endpoint selected for editing.
+ */
 void SynthGui::drawFrameTabs() {
     drawButton(kFrameAX, kFrameTabY, kFrameTabWidth, kFrameTabHeight,
                "A", activeFrame_ == 0U, kColorCyan);
@@ -328,6 +409,10 @@ void SynthGui::drawFrameTabs() {
     }
 }
 
+/*
+ * Selects the current endpoint or preview array. STEP endpoints
+ * are rendered with horizontal and vertical segments.
+ */
 void SynthGui::drawWaveformTrace() {
     const int16_t *waveform = showMorphPreview_
         ? previewWaveform_ : editWaveforms_[activeFrame_];
@@ -355,6 +440,9 @@ void SynthGui::drawWaveformTrace() {
     }
 }
 
+/*
+ * Draws the panel framing and each of the four sliders.
+ */
 void SynthGui::drawEnvelopePanel() {
     display_.fillRoundRect(kAdsrPanelX, kAdsrPanelY, kAdsrPanelWidth,
                            kAdsrPanelHeight, 5, kColorPanel);
@@ -365,6 +453,10 @@ void SynthGui::drawEnvelopePanel() {
     }
 }
 
+/*
+ * Uses the stored slider percentage for the thumb and formats the
+ * associated time or sustain value for its label.
+ */
 void SynthGui::drawEnvelopeSlider(uint8_t index) {
     static const char *const labels[4] = {"A", "D", "S", "R"};
     static const uint16_t accents[4] = {
@@ -385,22 +477,8 @@ void SynthGui::drawEnvelopeSlider(uint8_t index) {
     display_.fillRoundRect(centerX - 3, kSliderTop, 6,
                            kSliderBottom - kSliderTop + 1, 2, kColorGrid);
 
-    uint32_t normalized = 0U;
-    if (index == 0U) {
-        normalized = (static_cast<uint32_t>(envelope_.attackMs) * 100U) / 4000U;
-    } else if (index == 1U) {
-        normalized = (static_cast<uint32_t>(envelope_.decayMs) * 100U) / 4000U;
-    } else if (index == 2U) {
-        normalized = envelope_.sustainPercent;
-    } else {
-        normalized = (static_cast<uint32_t>(envelope_.releaseMs) * 100U) / 6000U;
-    }
-    if (normalized > 100U) {
-        normalized = 100U;
-    }
-
-    const int16_t knobY = kSliderBottom -
-        static_cast<int16_t>((normalized * (kSliderBottom - kSliderTop)) / 100U);
+    const int16_t knobY = kSliderBottom - static_cast<int16_t>(
+        (envelopePositions_[index] * (kSliderBottom - kSliderTop) + 50U) / 100U);
     display_.fillRect(centerX - 2, knobY, 4,
                       kSliderBottom - knobY + 1, accents[index]);
     display_.fillRoundRect(centerX - 10, knobY - 4, 20, 9, 3,
@@ -412,6 +490,9 @@ void SynthGui::drawEnvelopeSlider(uint8_t index) {
                      kColorPanel, 1U);
 }
 
+/*
+ * Draws preset slots and the playback/editing buttons.
+ */
 void SynthGui::drawBottomControls() {
     for (uint8_t slot = 0U; slot < 5U; ++slot) {
         drawPresetButton(slot);
@@ -425,6 +506,9 @@ void SynthGui::drawBottomControls() {
                kColorCyan);
 }
 
+/*
+ * Combines selected-slot highlighting with the file-availability indicator.
+ */
 void SynthGui::drawPresetButton(uint8_t slot) {
     if (slot >= 5U) {
         return;
@@ -439,6 +523,9 @@ void SynthGui::drawPresetButton(uint8_t slot) {
     }
 }
 
+/*
+ * Selects the footer content from the current endpoint availability.
+ */
 void SynthGui::drawStatusArea() {
     if (morphAvailable()) {
         drawMorphSlider();
@@ -453,33 +540,70 @@ void SynthGui::drawStatusArea() {
     drawText(15, kStatusY + 11, line, kColorMuted, kColorPanel, 1U);
 }
 
+/*
+ * Rebuilds the track and resets its previous thumb/percentage positions.
+ */
 void SynthGui::drawMorphSlider() {
     display_.fillRoundRect(8, kStatusY, 464, kStatusHeight, 4, kColorPanel);
     display_.drawRoundRect(8, kStatusY, 464, kStatusHeight, 4, kColorCyan);
-    display_.fillRoundRect(kMorphTrackX, kMorphTrackY - 2,
-                           kMorphTrackWidth, 5, 2, kColorGrid);
+    display_.fillRect(kMorphTrackX, kMorphTrackY - 2,
+                      kMorphTrackWidth, 5, kColorGrid);
     display_.drawFastHLine(kMorphTrackX, kMorphTrackY,
                            kMorphTrackWidth, kColorCyan);
 
+    drawText(15, 295, "A", kColorCyan, kColorPanel, 1U);
+    drawText(457, 295, "B", kColorOrange, kColorPanel, 1U);
+    drawText(209, 282, "MORPH", kColorText, kColorPanel, 1U);
+    lastMorphKnobX_ = -1;
+    lastMorphPercent_ = -1;
+    drawMorphIndicator();
+}
+
+/*
+ * Erases the previous indicator area and draws the new thumb and percentage.
+ */
+void SynthGui::drawMorphIndicator() {
     const int16_t knobX = static_cast<int16_t>(
         kMorphTrackX +
         (static_cast<uint32_t>(morphPosition_) * (kMorphTrackWidth - 1)) /
         kMorphPositionMax);
-    display_.fillCircle(knobX, kMorphTrackY, 6, kColorOrange);
-    display_.drawCircle(knobX, kMorphTrackY, 7, kColorText);
+    if (knobX != lastMorphKnobX_) {
+        if (lastMorphKnobX_ >= 0) {
 
-    drawText(15, 295, "A", kColorCyan, kColorPanel, 1U);
-    drawText(457, 295, "B", kColorOrange, kColorPanel, 1U);
-    char label[32];
-    const uint16_t percent = static_cast<uint16_t>(
+            display_.fillRect(lastMorphKnobX_ - 7, kMorphTrackY - 7,
+                              15, 15, kColorPanel);
+            const int16_t trackEnd = kMorphTrackX + kMorphTrackWidth - 1;
+            const int16_t first = clampCoordinate(lastMorphKnobX_ - 7,
+                                                  kMorphTrackX, trackEnd);
+            const int16_t last = clampCoordinate(lastMorphKnobX_ + 7,
+                                                 kMorphTrackX, trackEnd);
+            display_.fillRect(first, kMorphTrackY - 2, last - first + 1,
+                              5, kColorGrid);
+            display_.drawFastHLine(first, kMorphTrackY, last - first + 1,
+                                   kColorCyan);
+        }
+        display_.fillCircle(knobX, kMorphTrackY, 6, kColorOrange);
+        display_.drawCircle(knobX, kMorphTrackY, 7, kColorText);
+        lastMorphKnobX_ = knobX;
+    }
+
+    const uint8_t percent = static_cast<uint8_t>(
         (static_cast<uint32_t>(morphPosition_) * 100U + 32767U) /
         kMorphPositionMax);
-    snprintf(label, sizeof(label), "WT POS %u%% | %u FRAMES",
-             percent, wavetable_.frameCount);
-    drawCenteredText(120, 281, 240, 10, label,
-                     kColorText, kColorPanel, 1U);
+    if (percent != lastMorphPercent_) {
+        char label[6];
+        snprintf(label, sizeof(label), "%3u%%",
+                 static_cast<unsigned int>(percent));
+        display_.fillRect(245, 282, 24, 8, kColorPanel);
+
+        drawText(245, 282, label, kColorText, kColorText, 1U);
+        lastMorphPercent_ = percent;
+    }
 }
 
+/*
+ * Sets text position, size and colors before printing the string.
+ */
 void SynthGui::drawText(
     int16_t x,
     int16_t y,
@@ -494,6 +618,9 @@ void SynthGui::drawText(
     display_.print(text);
 }
 
+/*
+ * Calculates the text origin from the rectangle and fixed-font dimensions.
+ */
 void SynthGui::drawCenteredText(
     int16_t x,
     int16_t y,
@@ -511,6 +638,9 @@ void SynthGui::drawCenteredText(
     drawText(textX, textY, text, foreground, background, size);
 }
 
+/*
+ * Draws the rounded rectangle and centers its label.
+ */
 void SynthGui::drawButton(
     int16_t x,
     int16_t y,
@@ -526,6 +656,9 @@ void SynthGui::drawButton(
     drawCenteredText(x, y, width, height, text, textColor, fill, 1U);
 }
 
+/*
+ * Compares the point with the control rectangles defined by the layout.
+ */
 SynthGui::TouchTarget SynthGui::hitTest(int16_t x, int16_t y) const {
     if (pointInRect(x, y, kToolButtonX, kModeButtonY,
                     kToolButtonWidth, kModeButtonHeight)) {
@@ -534,6 +667,10 @@ SynthGui::TouchTarget SynthGui::hitTest(int16_t x, int16_t y) const {
     if (pointInRect(x, y, kSpanButtonX, kModeButtonY,
                     kSpanButtonWidth, kModeButtonHeight)) {
         return TARGET_SPAN_MODE;
+    }
+    if (pointInRect(x, y, kVelocityButtonX, kModeButtonY,
+                    kVelocityButtonWidth, kModeButtonHeight)) {
+        return TARGET_VELOCITY;
     }
     if (pointInRect(x, y, kFrameAX, kFrameTabY,
                     kFrameTabWidth, kFrameTabHeight)) {
@@ -581,6 +718,10 @@ SynthGui::TouchTarget SynthGui::hitTest(int16_t x, int16_t y) const {
     return TARGET_NONE;
 }
 
+/*
+ * Copies the final imported frame into frame 1 before setting the
+ * frame count to two.
+ */
 void SynthGui::collapseToEditableEndpoints() {
     if (wavetable_.frameCount <= 2U) {
         return;
@@ -594,14 +735,16 @@ void SynthGui::collapseToEditableEndpoints() {
     frameReady_[1] = true;
 }
 
+/*
+ * Resets the point list and begins a replacement trace on the selected endpoint.
+ */
 void SynthGui::beginWaveformStroke(int16_t x, int16_t y) {
     collapseToEditableEndpoints();
     showMorphPreview_ = false;
-    lastMorphPreviewBucket_ = 0xFFFFU;
+    morphPreviewDelay_ = 0U;
     strokePointCount_ = 0U;
     strokeHasPoint_ = false;
-    // Clear only the plot once at pen-down. No filtering, resampling, LCD
-    // panel rebuild, or table transfer runs while the stylus is moving.
+
     display_.fillRect(kWavePanelX + 5, kWavePanelY + 4, 112, 14,
                       kColorPanel);
     drawText(kWavePanelX + 7, kWavePanelY + 7, "DRAW FRAME",
@@ -616,6 +759,9 @@ void SynthGui::beginWaveformStroke(int16_t x, int16_t y) {
     setStatus(message);
 }
 
+/*
+ * Records the stylus path and draws each connecting segment as input arrives.
+ */
 void SynthGui::updateWaveformStroke(int16_t x, int16_t y) {
     x = clampCoordinate(x, kWavePlotX + 1,
                         kWavePlotX + kWavePlotWidth - 2);
@@ -630,9 +776,7 @@ void SynthGui::updateWaveformStroke(int16_t x, int16_t y) {
         display_.fillCircle(x, y, 2, kColorWave);
         strokeHasPoint_ = true;
     } else {
-        // Both tools show the unmodified low-latency pen trace while pressed.
-        // STEP infers and displays its orthogonal corners only after release,
-        // when the complete gesture is available.
+
         display_.drawLine(strokeLastX_, strokeLastY_, x, y, kColorWave);
     }
 
@@ -640,6 +784,10 @@ void SynthGui::updateWaveformStroke(int16_t x, int16_t y) {
     strokeLastY_ = y;
 }
 
+/*
+ * Rebuilds the editor traces from the conditioned and aligned samples
+ * before transferring the updated endpoint data.
+ */
 void SynthGui::finishWaveformStroke() {
     if (!strokeHasPoint_ || (strokePointCount_ == 0U)) {
         return;
@@ -659,10 +807,6 @@ void SynthGui::finishWaveformStroke() {
                       drawingTool_ == DRAW_TOOL_STEP);
     wavetable_.frameCount = (frameReady_[0] && frameReady_[1]) ? 2U : 1U;
 
-    // Frame B is circularly shifted only after both frames are safe. The
-    // editor traces are then regenerated from the exact processed PL data, so
-    // FIT stretching, smoothing, DC removal, seam handling, normalization,
-    // and phase alignment are all visible rather than hidden.
     if (frameReady_[0] && frameReady_[1]) {
         alignFramePhase(wavetable_.frames[0], wavetable_.frames[1]);
     }
@@ -673,21 +817,19 @@ void SynthGui::finishWaveformStroke() {
 
     morphPosition_ = (activeFrame_ == 0U) ? 0U : kMorphPositionMax;
     showMorphPreview_ = false;
-    lastMorphPreviewBucket_ = 0xFFFFU;
+    morphPreviewDelay_ = 0U;
 
     drawWaveformPanel();
     drawStatusArea();
-    drawHeader();
     notifyWaveformChanged();
 
     bool delivered = uploadFrame(activeFrame_);
-    // Replacing A changes B's best circular alignment, so B must be refreshed
-    // as well when it already exists.
+
     if (delivered && (activeFrame_ == 0U) && frameReady_[1]) {
         delivered = uploadFrame(1U);
     }
     if (delivered) {
-        delivered = setPlMorph(false);
+        delivered = setPlMorph();
     }
     char message[38];
     snprintf(message, sizeof(message), delivered ?
@@ -696,13 +838,16 @@ void SynthGui::finishWaveformStroke() {
     setStatus(message);
 }
 
+/*
+ * Changes the editor selection and redraws the corresponding panel.
+ */
 void SynthGui::selectDrawFrame(uint8_t frame) {
     if (frame >= 2U) {
         return;
     }
     activeFrame_ = frame;
     showMorphPreview_ = false;
-    lastMorphPreviewBucket_ = 0xFFFFU;
+    morphPreviewDelay_ = 0U;
     drawWaveformPanel();
     char message[36];
     snprintf(message, sizeof(message), "FRAME %c SELECTED - DRAW TO REPLACE",
@@ -710,6 +855,9 @@ void SynthGui::selectDrawFrame(uint8_t frame) {
     setStatus(message);
 }
 
+/*
+ * Updates the tool enum, header and status message.
+ */
 void SynthGui::toggleDrawingTool() {
     drawingTool_ = (drawingTool_ == DRAW_TOOL_FREE)
         ? DRAW_TOOL_STEP : DRAW_TOOL_FREE;
@@ -719,6 +867,9 @@ void SynthGui::toggleDrawingTool() {
         : "DRAW TOOL: STEP (AXIS-LOCK ON RELEASE)");
 }
 
+/*
+ * Updates the span enum, header and status message.
+ */
 void SynthGui::toggleSpanMode() {
     spanMode_ = (spanMode_ == SPAN_MODE_FIT)
         ? SPAN_MODE_ABS : SPAN_MODE_FIT;
@@ -728,54 +879,103 @@ void SynthGui::toggleSpanMode() {
         : "SPAN: ABS KEEPS POSITION; BLANK IS ZERO");
 }
 
+/*
+ * Calculates thumb movement and parameter changes separately.
+ * A changed value or unsynchronized envelope triggers the hardware callback.
+ */
 void SynthGui::updateEnvelopeFromTouch(TouchTarget target, int16_t y) {
     y = clampCoordinate(y, kSliderTop, kSliderBottom);
-    const uint32_t normalized = static_cast<uint32_t>(
-        (kSliderBottom - y) * 100) /
-        static_cast<uint32_t>(kSliderBottom - kSliderTop);
+    const uint32_t distance = static_cast<uint32_t>(kSliderBottom - y);
+    const uint32_t span = kSliderBottom - kSliderTop;
     const uint8_t index = static_cast<uint8_t>(target - TARGET_ATTACK);
+    if (index >= 4U) {
+        return;
+    }
+
+    const uint8_t percent = static_cast<uint8_t>(
+        (distance * 100U + (index == 2U ? 0U : span / 2U)) / span);
+    const bool thumbMoved = envelopePositions_[index] != percent;
+    envelopePositions_[index] = percent;
+    const EnvelopeSettings previous = envelope_;
 
     if (index == 0U) {
-        envelope_.attackMs = static_cast<uint16_t>((normalized * 4000U) / 100U);
+        envelope_.attackMs = adsrTimeFromPercent(percent);
     } else if (index == 1U) {
-        envelope_.decayMs = static_cast<uint16_t>((normalized * 4000U) / 100U);
+        envelope_.decayMs = adsrTimeFromPercent(percent);
     } else if (index == 2U) {
-        envelope_.sustainPercent = static_cast<uint8_t>(normalized);
-    } else if (index == 3U) {
-        envelope_.releaseMs = static_cast<uint16_t>((normalized * 6000U) / 100U);
+        envelope_.sustainPercent = percent;
     } else {
-        return;
+        envelope_.releaseMs = adsrTimeFromPercent(percent);
     }
 
-    drawEnvelopeSlider(index);
-    notifyEnvelopeChanged();
+    const bool changed = previous.attackMs != envelope_.attackMs ||
+                         previous.decayMs != envelope_.decayMs ||
+                         previous.sustainPercent != envelope_.sustainPercent ||
+                         previous.releaseMs != envelope_.releaseMs;
+    if (changed || !envelopeSynced_) {
+        envelopeSynced_ = notifyEnvelopeChanged();
+    }
+    if (changed || thumbMoved) {
+        drawEnvelopeSlider(index);
+    }
 }
 
+/*
+ * Caches the quantized touchscreen step and sends a new target when it changes.
+ */
 void SynthGui::updateMorphFromTouch(int16_t x) {
     const uint16_t requested = morphPositionFromX(x);
-    const uint32_t step =
+    const uint16_t step = static_cast<uint16_t>(
         (static_cast<uint32_t>(requested) * SYNTH_MORPH_CONTROL_STEPS +
-         (kMorphPositionMax / 2U)) /
-        kMorphPositionMax;
-    uint16_t quantized = static_cast<uint16_t>(
-        (step * kMorphPositionMax) / SYNTH_MORPH_CONTROL_STEPS);
-    if (step >= SYNTH_MORPH_CONTROL_STEPS) {
-        quantized = kMorphPositionMax;
-    }
-    if (quantized == morphPosition_) {
+         (kMorphPositionMax / 2U)) / kMorphPositionMax);
+
+    if (step == lastTouchMorphStep_) {
         return;
     }
-
-    morphPosition_ = quantized;
-    // Send the tiny coefficient command first. LCD preview redraws are
-    // intentionally throttled and never delay the PL target update.
-    if (!setPlMorph(false)) {
-        setStatus("MORPH TARGET UPDATE FAILED");
-    }
-    drawMorphSlider();
-    refreshMorphPreview(false);
+    lastTouchMorphStep_ = step;
+    applyMorphPosition(static_cast<uint16_t>(
+        (static_cast<uint32_t>(step) * kMorphPositionMax) / SYNTH_MORPH_CONTROL_STEPS));
 }
 
+/*
+ * Clears the touchscreen step cache and applies the MIDI target.
+ */
+void SynthGui::setMidiMorphPosition(uint16_t position) {
+    if (begun_) {
+        applyMorphPosition(position);
+    }
+}
+
+/*
+ * Sends the target coefficient and updates the indicator immediately,
+ * then starts the countdown for the larger waveform redraw.
+ */
+void SynthGui::applyMorphPosition(uint16_t position) {
+    if (!morphAvailable() || position == morphPosition_) {
+        return;
+    }
+    morphPosition_ = position;
+
+    if (!setPlMorph()) {
+        setStatus("MORPH TARGET UPDATE FAILED");
+    }
+    drawMorphIndicator();
+    morphPreviewDelay_ = kMorphPreviewSettlePolls;
+}
+
+/*
+ * Decrements the pending preview count on each service call.
+ */
+void SynthGui::serviceMorphPreview() {
+    if (morphPreviewDelay_ != 0U && activeTarget_ != TARGET_WAVEFORM &&
+        --morphPreviewDelay_ == 0U) {
+        refreshMorphPreview();
+    }
+}
+
+/*
+ * Dispatches the selected target to its preset, drawing or playback action.
+ */
 void SynthGui::handleButton(TouchTarget target) {
     if ((target >= TARGET_PRESET_1) && (target <= TARGET_PRESET_5)) {
         recallPreset(static_cast<uint8_t>(target - TARGET_PRESET_1));
@@ -789,9 +989,15 @@ void SynthGui::handleButton(TouchTarget target) {
         toggleDrawingTool();
     } else if (target == TARGET_SPAN_MODE) {
         toggleSpanMode();
+    } else if (target == TARGET_VELOCITY) {
+        toggleVelocity();
     }
 }
 
+/*
+ * Zeros the selected editor and full-resolution arrays before
+ * redrawing and uploading the endpoint.
+ */
 void SynthGui::clearWaveform() {
     collapseToEditableEndpoints();
     memset(editWaveforms_[activeFrame_], 0,
@@ -803,20 +1009,22 @@ void SynthGui::clearWaveform() {
     wavetable_.frameCount = (frameReady_[0] && frameReady_[1]) ? 2U : 1U;
     morphPosition_ = (activeFrame_ == 0U) ? 0U : kMorphPositionMax;
     showMorphPreview_ = false;
-    lastMorphPreviewBucket_ = 0xFFFFU;
+    morphPreviewDelay_ = 0U;
 
     drawWaveformPanel();
     drawStatusArea();
-    drawHeader();
     notifyWaveformChanged();
     bool delivered = uploadFrame(activeFrame_);
     if (delivered) {
-        delivered = setPlMorph(false);
+        delivered = setPlMorph();
     }
     setStatus(delivered ? "FRAME CLEARED AND AUTO-APPLIED" :
                           "CLEAR PL UPDATE FAILED");
 }
 
+/*
+ * Updates the slot indicator after the backend confirms a complete save.
+ */
 void SynthGui::saveSelectedPreset() {
     if ((callbacks_.presetSave == 0) || (wavetable_.frameCount == 0U)) {
         setStatus("SD SAVE NOT AVAILABLE");
@@ -836,6 +1044,9 @@ void SynthGui::saveSelectedPreset() {
     }
 }
 
+/*
+ * Stores the requested PLAY state after the hardware callback accepts it.
+ */
 void SynthGui::toggleAudition() {
     const bool requested = !auditionEnabled_;
     bool accepted = false;
@@ -853,6 +1064,24 @@ void SynthGui::toggleAudition() {
     }
 }
 
+/*
+ * Uses setVelocityState after the hardware callback accepts the new mode.
+ */
+void SynthGui::toggleVelocity() {
+    const bool requested = !velocityEnabled_;
+    if (callbacks_.velocityChanged != 0 &&
+        callbacks_.velocityChanged(requested, callbacks_.context)) {
+        setVelocityState(requested);
+        setStatus(requested ? "MIDI VELOCITY ON" : "MIDI VELOCITY OFF");
+    } else {
+        setStatus("MIDI VELOCITY UNAVAILABLE - CHECK BITSTREAM");
+    }
+}
+
+/*
+ * Loads into a static temporary table, then replaces the active table
+ * after a successful read. The temporary table is stored in DDR.
+ */
 void SynthGui::recallPreset(uint8_t slot) {
     if (slot >= 5U) {
         return;
@@ -879,7 +1108,6 @@ void SynthGui::recallPreset(uint8_t slot) {
         return;
     }
 
-    // Preserve the current sound if a card read fails midway.
     static WavetableData loaded;
     loaded.frameCount = 0U;
     if (!callbacks_.presetLoad(slot, &loaded, callbacks_.context) ||
@@ -906,21 +1134,23 @@ void SynthGui::recallPreset(uint8_t slot) {
     activeFrame_ = 0U;
     morphPosition_ = 0U;
     showMorphPreview_ = false;
-    lastMorphPreviewBucket_ = 0xFFFFU;
+    morphPreviewDelay_ = 0U;
 
     drawWaveformPanel();
     drawStatusArea();
-    drawHeader();
     notifyWaveformChanged();
 
     const bool delivered = uploadAllEndpoints(false);
     char message[40];
     snprintf(message, sizeof(message), delivered ?
-             "P%u LOADED: %u FRAMES" : "P%u LOADED, PL UPDATE FAILED",
-             slot + 1U, wavetable_.frameCount);
+             "P%u LOADED" : "P%u LOADED, PL UPDATE FAILED",
+             slot + 1U);
     setStatus(message);
 }
 
+/*
+ * Queries the existence callback for each of the five slots.
+ */
 void SynthGui::refreshPresetAvailability() {
     for (uint8_t slot = 0U; slot < 5U; ++slot) {
         presetAvailable_[slot] = (callbacks_.presetExists != 0) &&
@@ -928,6 +1158,9 @@ void SynthGui::refreshPresetAvailability() {
     }
 }
 
+/*
+ * Passes the current editor array to the waveform callback.
+ */
 void SynthGui::notifyWaveformChanged() {
     if (callbacks_.waveformChanged != 0) {
         callbacks_.waveformChanged(editWaveforms_[activeFrame_],
@@ -935,12 +1168,17 @@ void SynthGui::notifyWaveformChanged() {
     }
 }
 
-void SynthGui::notifyEnvelopeChanged() {
-    if (callbacks_.envelopeChanged != 0) {
-        callbacks_.envelopeChanged(&envelope_, callbacks_.context);
-    }
+/*
+ * Calls the envelope callback with the current settings and returns its result.
+ */
+bool SynthGui::notifyEnvelopeChanged() {
+    return callbacks_.envelopeChanged != 0 &&
+           callbacks_.envelopeChanged(&envelope_, callbacks_.context);
 }
 
+/*
+ * Selects frame 0 for A and frameCount-1 for B before calling the upload adapter.
+ */
 bool SynthGui::uploadFrame(uint8_t frame) {
     if ((frame > 1U) || (wavetable_.frameCount == 0U) ||
         (callbacks_.uploadFrameToPl == 0)) {
@@ -949,8 +1187,7 @@ bool SynthGui::uploadFrame(uint8_t frame) {
 
     uint16_t sourceFrame = 0U;
     if ((frame == 1U) && (wavetable_.frameCount > 1U)) {
-        // The real-time PL path stores two endpoints. Imported tables retain
-        // all frames on SD/DDR, while this revision auditions first-to-last.
+
         sourceFrame = static_cast<uint16_t>(wavetable_.frameCount - 1U);
     }
     return callbacks_.uploadFrameToPl(
@@ -958,21 +1195,19 @@ bool SynthGui::uploadFrame(uint8_t frame) {
         &envelope_, callbacks_.context);
 }
 
+/*
+ * Sends each stage after the preceding stage succeeds.
+ */
 bool SynthGui::uploadAllEndpoints(bool reportStatus) {
     bool delivered = uploadFrame(0U);
     if (delivered) {
-        // Before B is drawn, mirror A into both PL endpoints. This guarantees
-        // deterministic output even if a stale morph target survived reset.
+
         delivered = uploadFrame(1U);
     }
     if (delivered) {
-        delivered = setPlMorph(false);
+        delivered = setPlMorph();
     }
 
-    plReady_ = delivered;
-    if (begun_) {
-        drawHeader();
-    }
     if (reportStatus) {
         setStatus(delivered ? "PL ENDPOINTS UPDATED" :
                               "PL ENDPOINT UPDATE FAILED");
@@ -980,34 +1215,25 @@ bool SynthGui::uploadAllEndpoints(bool reportStatus) {
     return delivered;
 }
 
-bool SynthGui::setPlMorph(bool reportStatus) {
-    bool delivered = false;
-    if (callbacks_.setMorphOnPl != 0) {
-        delivered = callbacks_.setMorphOnPl(
-            morphPosition_, callbacks_.context);
-    }
-    if (plReady_ != delivered) {
-        plReady_ = delivered;
-        if (begun_) {
-            drawHeader();
-        }
-    }
-    if (reportStatus) {
-        setStatus(delivered ? "PL MORPH TARGET UPDATED" :
-                              "PL MORPH TARGET FAILED");
-    }
-    return delivered;
+/*
+ * Calls the registered adapter with morphPosition_ and the callback context.
+ */
+bool SynthGui::setPlMorph() {
+    return callbacks_.setMorphOnPl != 0 &&
+           callbacks_.setMorphOnPl(morphPosition_, callbacks_.context);
 }
 
+/*
+ * Thins alternate older points when the fixed stroke buffer fills,
+ * then appends the current phase/amplitude pair.
+ */
 void SynthGui::appendStrokePoint(uint16_t index, int16_t amplitude) {
     if (index >= kDrawSampleCount) {
         index = kDrawSampleCount - 1U;
     }
 
     if (strokePointCount_ >= kMaxStrokePoints) {
-        // A stroke longer than roughly five seconds at the supplied 5 ms poll
-        // rate is compacted in place. Preserve the first point and every other
-        // later point, then continue collecting instead of freezing the path.
+
         uint16_t destination = 1U;
         for (uint16_t source = 2U; source < strokePointCount_;
              source = static_cast<uint16_t>(source + 2U)) {
@@ -1021,29 +1247,18 @@ void SynthGui::appendStrokePoint(uint16_t index, int16_t amplitude) {
     ++strokePointCount_;
 }
 
-void SynthGui::refreshMorphPreview(bool force) {
+/*
+ * Calculates the endpoint blend and redraws its plot and title.
+ */
+void SynthGui::refreshMorphPreview() {
     if (!morphAvailable()) {
         return;
     }
 
-    uint16_t bucket = static_cast<uint16_t>(
-        (static_cast<uint32_t>(morphPosition_) *
-         SYNTH_MORPH_PREVIEW_STEPS + (kMorphPositionMax / 2U)) /
-        kMorphPositionMax);
-    if (bucket > SYNTH_MORPH_PREVIEW_STEPS) {
-        bucket = SYNTH_MORPH_PREVIEW_STEPS;
-    }
-    if (!force && (bucket == lastMorphPreviewBucket_)) {
-        return;
-    }
-
-    lastMorphPreviewBucket_ = bucket;
     showMorphPreview_ = true;
     blendEditorWaveforms(editWaveforms_[0], editWaveforms_[1],
                          morphPosition_, previewWaveform_);
 
-    // Only the waveform plot and its small title are refreshed. The rest of
-    // the GUI remains untouched, which avoids full-screen flicker on SPI LCDs.
     display_.fillRect(kWavePanelX + 5, kWavePanelY + 4, 112, 14,
                       kColorPanel);
     drawText(kWavePanelX + 7, kWavePanelY + 7, "MORPH PREVIEW",
@@ -1051,10 +1266,16 @@ void SynthGui::refreshMorphPreview(bool force) {
     drawWaveformPlot();
 }
 
+/*
+ * Tests the frame count and both endpoint-ready flags.
+ */
 bool SynthGui::morphAvailable() const {
     return (wavetable_.frameCount > 1U) && frameReady_[0] && frameReady_[1];
 }
 
+/*
+ * Clamps the position to the plot before converting it to a phase index.
+ */
 uint16_t SynthGui::waveformIndexFromX(int16_t x) const {
     x = clampCoordinate(x, kWavePlotX + 1,
                         kWavePlotX + kWavePlotWidth - 2);
@@ -1064,6 +1285,9 @@ uint16_t SynthGui::waveformIndexFromX(int16_t x) const {
         numerator / static_cast<int32_t>(kWavePlotWidth - 3));
 }
 
+/*
+ * Reverses screen y direction when calculating signed amplitude.
+ */
 int16_t SynthGui::amplitudeFromY(int16_t y) const {
     y = clampCoordinate(y, kWavePlotY + 1,
                         kWavePlotY + kWavePlotHeight - 2);
@@ -1073,6 +1297,9 @@ int16_t SynthGui::amplitudeFromY(int16_t y) const {
     return static_cast<int16_t>(amplitude);
 }
 
+/*
+ * Maps the phase index across the plot width.
+ */
 int16_t SynthGui::waveformXFromIndex(uint16_t index) const {
     return static_cast<int16_t>(
         kWavePlotX + 1 +
@@ -1080,6 +1307,9 @@ int16_t SynthGui::waveformXFromIndex(uint16_t index) const {
         (kDrawSampleCount - 1U));
 }
 
+/*
+ * Uses widened arithmetic to map amplitude into the plot height.
+ */
 int16_t SynthGui::waveformYFromAmplitude(int16_t amplitude) const {
     const int32_t normalized = 32767 - static_cast<int32_t>(amplitude);
     return static_cast<int16_t>(
@@ -1087,6 +1317,9 @@ int16_t SynthGui::waveformYFromAmplitude(int16_t amplitude) const {
         (normalized * (kWavePlotHeight - 3)) / 65535);
 }
 
+/*
+ * Maps the bounded slider position across the full coefficient range.
+ */
 uint16_t SynthGui::morphPositionFromX(int16_t x) const {
     x = clampCoordinate(x, kMorphTrackX,
                         kMorphTrackX + kMorphTrackWidth - 1);
@@ -1095,4 +1328,4 @@ uint16_t SynthGui::morphPositionFromX(int16_t x) const {
         (kMorphTrackWidth - 1));
 }
 
-} // namespace synthslate
+}

@@ -1,3 +1,11 @@
+/*
+ * Defines waveform data and the operations used to prepare it for playback.
+ *
+ * The editor uses 256 amplitude values per cycle. Playback and WAV storage use
+ * 2048 samples per frame. A WavetableData object can store up to 256 frames in
+ * the processor's DDR memory.
+ */
+
 #ifndef SYNTHSLATE_SYNTH_WAVEFORM_H
 #define SYNTHSLATE_SYNTH_WAVEFORM_H
 
@@ -20,34 +28,29 @@ enum SpanMode {
     SPAN_MODE_ABS = 1
 };
 
-// One unfiltered stylus sample in editor coordinates. Index 0..255 is the
-// horizontal phase position and amplitude is the signed vertical value.
 struct StrokePoint {
     uint16_t index;
     int16_t amplitude;
 };
 
-// One complete Serum-style wavetable. Frames are consecutive 2048-sample,
-// signed, mono cycles. Keeping the active table in PS DDR lets an imported
-// preset contain many frames without consuming additional PL BRAM.
 struct WavetableData {
     uint16_t frameCount;
     int16_t frames[kMaxWavetableFrames][kPlTableSampleCount];
 };
 
-// Creates a quiet, periodic triangle wave that makes the GUI useful before
-// the touch driver is connected.
+/*
+ * Fills the 256-point editor buffer with the triangle waveform used
+ * when the interface starts.
+ */
 void makeDefaultWaveform(int16_t waveform[kDrawSampleCount]);
 
-// Converts an ordered stylus path into the 256-point editor waveform.
-// FREE uses straight segments and post-stroke edge-aware smoothing. STEP
-// applies a sustained-direction axis lock to the complete gesture, then
-// produces only horizontal holds and vertical jumps. STEP deliberately
-// bypasses amplitude smoothing. Both modes are processed only after release.
-// FIT stretches the visited horizontal extent across the complete cycle;
-// ABS preserves absolute screen phase and defines untouched samples as zero.
-// This function is intended to run only after release, never in the touch
-// sampling loop.
+/*
+ * Converts a completed stylus stroke into a 256-point cycle. FREE joins
+ * and smooths the points, while STEP produces horizontal levels and vertical
+ * transitions. FIT stretches the stroke across a cycle. ABS preserves its
+ * horizontal position and fills untouched positions with zero. Returns true
+ * when the input stroke and output buffer are valid.
+ */
 bool buildEditorWaveform(
     const StrokePoint *points,
     uint16_t pointCount,
@@ -55,59 +58,85 @@ bool buildEditorWaveform(
     SpanMode span,
     int16_t waveform[kDrawSampleCount]);
 
-// Converts the 256 GUI samples into the fixed 2048-sample PL wavetable.
-// Processing is deterministic and integer-only:
-//   1. circular median-of-three touch-spike rejection,
-//   2. circular linear interpolation for FREE or zero-order hold for STEP,
-//   3. DC removal,
-//   4. conservative normalization to 75% of signed 16-bit peak, and
-//   5. a localized smoothstep bridge only when the loop boundary jumps.
+/*
+ * Converts the editor waveform into 2048 playback samples and removes
+ * its mean DC offset. Peak normalization targets 75% of the signed 16-bit
+ * range. FREE uses linear resampling and smooths a large cycle-boundary jump.
+ * preserveHardEdges selects held-level STEP resampling and preserves its edges.
+ */
 void conditionWaveform(
     const int16_t waveform[kDrawSampleCount],
     int16_t table[kPlTableSampleCount],
     bool preserveHardEdges = false);
 
-// Makes an imported 2048-sample frame safe without normalizing quiet content
-// upward: remove DC, bridge only a large loop seam, and attenuate peaks above
-// the same 75% limit used for hand-drawn waves.
+/*
+ * Removes DC offset and smooths a large cycle-boundary jump in an
+ * imported frame. Peaks above the drawing limit are attenuated. Samples
+ * below that limit retain their level after DC and boundary processing.
+ */
 void sanitizeImportedFrame(int16_t table[kPlTableSampleCount]);
 
-// Circularly rotates candidate to maximize positive correlation with
-// reference. Both shapes remain otherwise unchanged. Returns the applied
-// shift in 2048-sample units.
+/*
+ * Rotates candidate within its 2048-sample cycle to find the strongest
+ * positive correlation with reference. Returns the rotation in sample
+ * positions. Null inputs return zero.
+ */
 uint16_t alignFramePhase(
     const int16_t reference[kPlTableSampleCount],
     int16_t candidate[kPlTableSampleCount]);
 
-// Aligns every frame after frame zero to its predecessor.
+/*
+ * Aligns each frame with the preceding frame by rotating its samples.
+ * Processing starts at frame 1 and updates the supplied wavetable in place.
+ */
 void alignWavetablePhases(WavetableData *wavetable);
 
-// Produces the currently selected 2048-sample cycle. Position 0 selects the
-// first frame, 65535 selects the last, and intermediate positions linearly
-// interpolate adjacent frames.
+/*
+ * Creates a 2048-sample blend between adjacent frames in the supplied
+ * wavetable. Position 0 selects the first frame, and 65535 selects the last.
+ * Intermediate values select and blend the surrounding pair of frames.
+ */
 void morphWavetable(
     const WavetableData &wavetable,
     uint16_t position,
     int16_t table[kPlTableSampleCount]);
 
-// Creates a 256-point editor preview from a full PL frame.
+/*
+ * Copies evenly spaced samples from a 2048-sample frame into a
+ * 256-point waveform for display in the editor.
+ */
 void downsampleTableForEditor(
     const int16_t table[kPlTableSampleCount],
     int16_t waveform[kDrawSampleCount]);
 
-// Produces the exact 256-point convex blend used for the GUI's live morph
-// preview. Endpoints are exact at position 0 and 65535.
+/*
+ * Blends two 256-point display waveforms at position 0..65535.
+ * The first and last positions reproduce the left and right inputs exactly.
+ */
 void blendEditorWaveforms(
     const int16_t left[kDrawSampleCount],
     const int16_t right[kDrawSampleCount],
     uint16_t position,
     int16_t output[kDrawSampleCount]);
 
-// Utilities used by diagnostics and unit tests.
+/*
+ * Returns the integer mean of count samples using a wide accumulator.
+ * A null pointer or zero count returns zero.
+ */
 int32_t waveformMean(const int16_t *samples, uint16_t count);
+
+/*
+ * Returns the absolute difference between the first and last samples.
+ * A null pointer or fewer than two samples returns zero.
+ */
 uint16_t endpointDifference(const int16_t *samples, uint16_t count);
+
+/*
+ * Returns the largest step between consecutive samples, including
+ * the last-to-first transition. A null or single-sample input returns zero.
+ */
 uint16_t maximumAdjacentDifference(const int16_t *samples, uint16_t count);
 
-} // namespace synthslate
+}
 
-#endif // SYNTHSLATE_SYNTH_WAVEFORM_H
+#endif

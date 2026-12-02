@@ -1,5 +1,14 @@
--- Wraps the stereo I2S shifter and latches one synth sample per frame.
--- The duplicated clocks feed both rows of the Pmod I2S2 connection.
+-- Transfers the mixed synth sample to the stereo I2S output.
+--
+-- The block latches i_audio_sample once per frame and supplies that value to
+-- both transmit channels of i2s_transceiver. i_enable controls output muting.
+-- The falling word-select edge generates o_sample_tick for the synth engine.
+--
+-- With the default ratios, the 12.288 MHz i_mclk produces a 3.072 MHz bit clock
+-- and 48 kHz frames. Each channel has 24 sample bits in a 32-bit slot. MCLK,
+-- SCLK and WS are duplicated for the two rows of the Pmod I2S2 connector.
+-- The BD ties i_sd_rx low and leaves the received samples unconnected.
+-- i_reset_n asynchronously clears the sample latch and frame tracking.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -97,7 +106,6 @@ begin
     o_ws(0) <= w_word_select;
     o_ws(1) <= w_word_select;
 
-    -- A falling word-select edge marks the start of a new stereo frame.
     p_sample_latch : process(i_mclk, i_reset_n)
     begin
         if i_reset_n = '0' then

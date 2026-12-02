@@ -1,10 +1,17 @@
+/*
+ * Defines the peripheral connections and application control settings.
+ *
+ * Peripheral addresses are obtained from the generated Vitis platform. The
+ * constants select PS GPIO indices, SPI devices, touch calibration, MIDI baud
+ * rate, AXI register addresses and the SD preset volume.
+ */
+
 #ifndef SYNTHSLATE_SYNTH_BOARD_CONFIG_H
 #define SYNTHSLATE_SYNTH_BOARD_CONFIG_H
 
 #include "xparameters.h"
 
-// Vitis 2024.2 SDT BSPs use peripheral base addresses as lookup keys, while
-// older standalone BSPs use device IDs. These fallbacks support both styles.
+// The SDT platform identifies peripherals by base address. Older driver names use device IDs.
 #ifndef SYNTH_DISPLAY_SPI_LOOKUP_KEY
 #if defined(SDT) && defined(XPAR_XSPIPS_0_BASEADDR)
 #define SYNTH_DISPLAY_SPI_LOOKUP_KEY XPAR_XSPIPS_0_BASEADDR
@@ -47,33 +54,28 @@
 #endif
 #endif
 
-// PS GPIO EMIO mapping. Zynq-7000 EMIO GPIO bit 0 is XGpioPs pin 54.
+// PS GPIO indices 54..56 address EMIO bits 0..2: LCD reset, data/command and touch interrupt.
 #define SYNTH_DISPLAY_RST_GPIO       54U
 #define SYNTH_DISPLAY_DC_GPIO        55U
 #define SYNTH_TOUCH_IRQ_GPIO         56U
 
-// LCD is SPI0 SS0 at 125 MHz / 8 = 15.625 MHz. XPT2046 is SPI0 SS1 at
-// 125 MHz / 64 = 1.953125 MHz. Both use SPI mode 0.
+// A 125 MHz reference gives 15.625 MHz for LCD transfers and 1.953125 MHz for touch conversions.
 #define SYNTH_DISPLAY_SPI_SELECT     0U
 #define SYNTH_TOUCH_SPI_SELECT       1U
 #define SYNTH_DISPLAY_ROTATION       1U
 
-// These must match Address Editor after the Vivado edits in GUIDE.md.
+// AXI register addresses assigned by create_bd.tcl.
 #define SYNTH_MIDI_GPIO_BASEADDR      0x41200000U
 #define SYNTH_WAVETABLE_GPIO_BASEADDR 0x41210000U
 
-// A quiet test note used by the on-screen PLAY/STOP button. Velocity is kept
-// for MIDI compatibility; the current PL safety gain controls actual level.
+// The PLAY button uses MIDI note 60, with fixed gain in the voice engine.
 #define SYNTH_AUDITION_NOTE          60U
 #define SYNTH_AUDITION_VELOCITY      48U
 
-// Hardware MIDI IN on PS UART1. Event logging is intentionally limited to
-// complete notes and all-sound-off messages, never timing clock bytes.
 #define SYNTH_MIDI_BAUD_RATE         31250U
 #define SYNTH_MIDI_LOG_EVENTS        1
 
-// Calibrate at each boot. After a successful run, copy the UART values into
-// the fixed constants below and set this to 0 if you prefer no boot prompts.
+// Enables the four-target coordinate calibration during startup.
 #define SYNTH_TOUCH_RUN_CALIBRATION  1
 #define SYNTH_TOUCH_RAW_X_MIN        200U
 #define SYNTH_TOUCH_RAW_X_MAX        3900U
@@ -83,28 +85,19 @@
 #define SYNTH_TOUCH_INVERT_X         false
 #define SYNTH_TOUCH_INVERT_Y         false
 
-// The main loop polls touch every 5 ms. Require this many consecutive
-// released polls before ending a stroke, so brief XPT2046 PENIRQ dropouts
-// while dragging the stylus do not split or prematurely commit the drawing.
+// Consecutive released polls required to finish a stroke. Twelve 5 ms intervals equal about 60 ms.
 #define SYNTH_TOUCH_RELEASE_DEBOUNCE_POLLS 12U
 
-// Reject a single physically implausible mapped-coordinate jump, but accept a
-// genuinely fast move once a second nearby sample confirms it. A temporal
-// median is applied after this gate, so ordinary one-sample XPT2046 spikes do
-// not become jagged lines in the waveform editor.
+// Motion thresholds in screen pixels for confirming a large coordinate change.
 #define SYNTH_TOUCH_MAX_JUMP_X_PIXELS       72
 #define SYNTH_TOUCH_MAX_JUMP_Y_PIXELS       56
 #define SYNTH_TOUCH_JUMP_CONFIRM_PIXELS     36
 
-// Morph motion sends only a 16-bit target to the PL. The FPGA slews between
-// targets at the audio sample rate; these values control touch granularity and
-// the slower SPI-LCD preview cadence independently.
+// Number of touchscreen coefficient steps and preview-resolution steps.
 #define SYNTH_MORPH_CONTROL_STEPS           128U
 #define SYNTH_MORPH_PREVIEW_STEPS           16U
 
-// Production SD layout: partition 1 contains BOOT.BIN and partition 2 contains
-// presets. XilFFS must have multi-partition support enabled and logical volume
-// 2 mapped to physical SD partition 2 as described in GUIDE.md.
+// Logical drive 2 selects the second physical partition of SD0.
 #define SYNTH_PRESET_VOLUME                 "2:"
 
-#endif // SYNTHSLATE_SYNTH_BOARD_CONFIG_H
+#endif

@@ -1,3 +1,7 @@
+/*
+ * Declares the AMD standalone platform initialization and cleanup functions.
+ */
+
 /******************************************************************************
 * Copyright (C) 2023 Advanced Micro Devices, Inc. All Rights Reserved.
 * SPDX-License-Identifier: MIT

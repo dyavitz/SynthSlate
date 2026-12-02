@@ -1,3 +1,11 @@
+/*
+ * Starts the standalone application and connects its hardware interfaces.
+ *
+ * Startup initializes the display, touch calibration, MIDI, SD access and FPGA
+ * controls. The main loop reads input events and updates the GUI. Audio
+ * processing continues in the FPGA at the I2S sample rate.
+ */
+
 #include "platform.h"
 #include "sleep.h"
 #include "xgpiops.h"
@@ -29,10 +37,16 @@ struct CalibrationSample {
 static const int16_t kTargetX[4] = {40, 439, 439, 40};
 static const int16_t kTargetY[4] = {40, 40, 279, 279};
 
+/*
+ * Calculates the magnitude of a calibration-coordinate difference.
+ */
 int32_t absolute32(int32_t value) {
     return (value < 0) ? -value : value;
 }
 
+/*
+ * Limits extrapolated calibration endpoints to the 12-bit ADC range.
+ */
 uint16_t clampAdc(int32_t value) {
     if (value < 0) {
         return 0U;
@@ -43,6 +57,11 @@ uint16_t clampAdc(int32_t value) {
     return static_cast<uint16_t>(value);
 }
 
+/*
+ * Configures PS SPI0 as a mode-0 master and selects the display at
+ * the /8 clock rate. The reset and data/command GPIOs are configured as
+ * outputs and set high before display initialization.
+ */
 int initializeDisplayBus() {
     XSpiPs_Config *spiConfig =
         XSpiPs_LookupConfig(SYNTH_DISPLAY_SPI_LOOKUP_KEY);
@@ -88,6 +107,10 @@ int initializeDisplayBus() {
     return XST_SUCCESS;
 }
 
+/*
+ * Polls PENIRQ every 5 ms until the requested press/release state
+ * appears or the calibration timeout expires.
+ */
 bool waitForTouchState(bool pressed, uint32_t milliseconds) {
     for (uint32_t elapsed = 0U; elapsed < milliseconds; elapsed += 5U) {
         if (synthslate::synthTouchIsPressed() == pressed) {
@@ -98,6 +121,10 @@ bool waitForTouchState(bool pressed, uint32_t milliseconds) {
     return false;
 }
 
+/*
+ * Clears the screen and draws the crosshair at one of four fixed
+ * calibration positions.
+ */
 void drawCalibrationTarget(uint8_t index) {
     gDisplay.fillScreen(ILI9488_BLACK);
     gDisplay.setTextWrap(false);
@@ -112,6 +139,11 @@ void drawCalibrationTarget(uint8_t index) {
                            37, ILI9488_WHITE);
 }
 
+/*
+ * Waits for a fresh press and averages up to 24 raw readings at the
+ * displayed target. At least eight successful readings and a subsequent
+ * release are required to complete the point.
+ */
 bool captureCalibrationPoint(uint8_t index, CalibrationSample *sample) {
     if (sample == 0) {
         return false;
@@ -161,6 +193,10 @@ bool captureCalibrationPoint(uint8_t index, CalibrationSample *sample) {
     return true;
 }
 
+/*
+ * Calculates the raw ADC value corresponding to a screen coordinate
+ * by extending the line between two measured calibration points.
+ */
 int32_t extrapolate(
     int32_t rawA,
     int32_t rawB,
@@ -172,6 +208,11 @@ int32_t extrapolate(
         (screenB - screenA);
 }
 
+/*
+ * Uses the four target measurements to identify swapped axes and
+ * coordinate direction. Extrapolates the ADC limits to the screen edges
+ * and rejects measurements with an insufficient coordinate span.
+ */
 bool buildCalibration(
     const CalibrationSample samples[4],
     synthslate::TouchCalibration *calibration) {
@@ -222,6 +263,10 @@ bool buildCalibration(
     return true;
 }
 
+/*
+ * Loads the configured calibration or collects the four screen
+ * targets, then installs the mapping in the touch driver.
+ */
 bool runTouchCalibration() {
 #if SYNTH_TOUCH_RUN_CALIBRATION
     CalibrationSample samples[4];
@@ -249,6 +294,9 @@ bool runTouchCalibration() {
     return true;
 }
 
+/*
+ * Calls the SD loader and prints its result message through the UART.
+ */
 bool loadPresetFromSd(
     uint8_t slot,
     synthslate::WavetableData *wavetable,
@@ -258,6 +306,9 @@ bool loadPresetFromSd(
     return loaded;
 }
 
+/*
+ * Calls the SD writer and prints its result message through the UART.
+ */
 bool savePresetToSd(
     uint8_t slot,
     const synthslate::WavetableData *wavetable,
@@ -267,13 +318,38 @@ bool savePresetToSd(
     return saved;
 }
 
+/*
+ * Prints the status string received from the GUI callback.
+ */
 void printGuiStatus(const char *message, void *context) {
     (void)context;
     xil_printf("GUI: %s\r\n", message);
 }
 
-} // namespace
+bool gMidiMorphPending = false;
+uint16_t gMidiMorphPosition = 0U;
 
+/*
+ * Processes queued MIDI during table preparation and upload. Changed
+ * CC1 positions are saved for the main loop to send after the current
+ * waveform command completes.
+ */
+void serviceMidiWhileUploading() {
+    uint16_t position = 0U;
+    if (synthslate::synthMidiService(position)) {
+
+        gMidiMorphPosition = position;
+        gMidiMorphPending = true;
+    }
+}
+
+}
+
+/*
+ * Initializes the devices, connects the GUI callbacks and uploads
+ * the default waveforms. Each loop processes MIDI, touch and pending
+ * preview updates, followed by a 5 ms sleep.
+ */
 int main() {
     init_platform();
     xil_printf("\r\nSynthSlate draw-to-sound starting...\r\n");
@@ -308,8 +384,17 @@ int main() {
     if (plReady) {
         synthslate::synthAllSoundOff();
     }
+    const bool adsrReady = plReady &&
+        synthslate::synthSetEnvelope(&gGui.envelope(), 0);
+    xil_printf("PL ADSR path: %s\r\n",
+               adsrReady ? "ready" : "not ready (check the loaded ADSR bitstream)");
+
+    const bool velocityReady = plReady && synthslate::synthSetVelocityEnabled(true, 0);
+    xil_printf("PL MIDI controls: %s\r\n",
+               velocityReady ? "ready" : "not ready (check the v1.1 bitstream)");
 
     const bool midiReady = synthslate::synthMidiInitialize();
+    synthslate::synthPlSetWorkHook(serviceMidiWhileUploading);
     xil_printf("MIDI IN (PS UART1): %s\r\n",
                midiReady ? "ready" : "not ready (PLAY still available)");
 
@@ -319,19 +404,19 @@ int main() {
     xil_printf("SD: %s\r\n", synthslate::synthPresetStoreMessage());
 
     synthslate::GuiCallbacks callbacks = {};
+    callbacks.envelopeChanged = synthslate::synthSetEnvelope;
     callbacks.uploadFrameToPl = synthslate::synthUploadFrameToPl;
     callbacks.setMorphOnPl = synthslate::synthSetMorphPosition;
+    callbacks.velocityChanged = synthslate::synthSetVelocityEnabled;
     callbacks.auditionChanged = synthslate::synthSetAudition;
     callbacks.presetExists = synthslate::synthPresetExists;
     callbacks.presetLoad = loadPresetFromSd;
     callbacks.presetSave = savePresetToSd;
     callbacks.statusChanged = printGuiStatus;
     gGui.setCallbacks(callbacks);
+    gGui.setVelocityState(velocityReady);
     gGui.begin();
-    gGui.setPlReady(plReady);
 
-    // Upload the processed default triangle into both PL endpoints. Audio
-    // remains silent until PLAY is touched because no voice is active.
     if (plReady) {
         gGui.forceApply();
     } else {
@@ -343,13 +428,28 @@ int main() {
 
     xil_printf("FREE/FIT are defaults; tap the two header buttons for STEP/ABS.\r\n");
     xil_printf("Release post-smooths and redraws the exact processed waveform.\r\n");
-    xil_printf("The morph slider sends only a PL coefficient and previews on-screen.\r\n");
+    xil_printf("Touch and MIDI CC1 share morph; the last movement wins.\r\n");
+    xil_printf("ADSR sliders send live parameters to the PL voice envelopes.\r\n");
+    if (plReady) {
+        xil_printf("Audio engine: 32 voices, pitch-banded wavetables at 48 kHz.\r\n");
+    }
+    bool reportedOverrun = false;
     while (true) {
-        synthslate::synthMidiService();
+        serviceMidiWhileUploading();
+        if (gMidiMorphPending) {
+            const uint16_t position = gMidiMorphPosition;
+            gMidiMorphPending = false;
+            gGui.setMidiMorphPosition(position);
+        }
+        if (!reportedOverrun && synthslate::synthPlRenderOverrun()) {
+            reportedOverrun = true;
+            xil_printf("AUDIO: missed render deadline; check FPGA timing.\r\n");
+        }
         synthslate::TouchPoint point;
         if (touchReady && synthslate::synthTouchRead(&point)) {
             gGui.handleTouch(point.x, point.y, point.pressed);
         }
+        gGui.serviceMorphPreview();
         usleep(5000U);
     }
 

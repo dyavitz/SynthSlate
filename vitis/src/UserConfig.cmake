@@ -1,3 +1,6 @@
+# Configures compiler and linker options for the standalone application.
+# The C++ flags include optimization and exceptions used by the LCD driver.
+
 # Copyright (C) 2023-2024 Advanced Micro Devices, Inc.  All rights reserved.
 # SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.16)

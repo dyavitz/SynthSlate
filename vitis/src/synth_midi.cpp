@@ -1,9 +1,18 @@
+/*
+ * Receives MIDI bytes on PS UART1 and dispatches complete messages.
+ *
+ * The UART interrupt handler stores incoming bytes in a queue. The application
+ * reads that queue, parses messages and sends notes and pitch bend to the FPGA.
+ * Changed modulation-wheel values update the GUI's morph control.
+ */
+
 #include "synth_midi.h"
 
 #include <stdint.h>
 
 #include "synth_board_config.h"
 #include "synth_midi_parser.h"
+#include "synth_performance.h"
 #include "synth_pl_port.h"
 #include "xil_printf.h"
 #include "xstatus.h"
@@ -18,7 +27,7 @@
 namespace synthslate {
 namespace {
 
-static const uint16_t kRingSize = 256U;
+static const uint16_t kRingSize = 1024U;
 static const uint16_t kRingMask = kRingSize - 1U;
 
 XUartPs gMidiUart;
@@ -32,7 +41,12 @@ uint32_t gReportedDroppedBytes = 0U;
 uint32_t gReportedReceiveErrors = 0U;
 bool gMidiReady = false;
 MidiStreamParser gParser;
+MidiMorphInput gMorphInput;
 
+/*
+ * Stores an interrupt-received byte in the circular queue. A full
+ * queue increments the dropped-byte counter for later error recovery.
+ */
 static void pushInterruptByte(uint8_t byte) {
     const uint16_t next = static_cast<uint16_t>((gRingHead + 1U) & kRingMask);
     if (next == gRingTail) {
@@ -43,6 +57,10 @@ static void pushInterruptByte(uint8_t byte) {
     gRingHead = next;
 }
 
+/*
+ * Reads the oldest queued byte and advances the application's read
+ * position. Returns false when the queue is empty or the output is null.
+ */
 static bool popMidiByte(uint8_t *byte) {
     if ((byte == 0) || (gRingTail == gRingHead)) {
         return false;
@@ -52,12 +70,19 @@ static bool popMidiByte(uint8_t *byte) {
     return true;
 }
 
+/*
+ * Requests the next one-byte receive into the persistent interrupt buffer.
+ */
 static void armOneByteReceive(XUartPs *uart) {
     while (XUartPs_Recv(uart, &gInterruptByte, 1U) == 1U) {
         pushInterruptByte(gInterruptByte);
     }
 }
 
+/*
+ * Queues a completed byte or records a UART receive error, then
+ * requests the next byte. The application processes the queued messages.
+ */
 static void midiUartHandler(
     void *callbackReference,
     u32 event,
@@ -89,11 +114,19 @@ static void midiUartHandler(
     }
 }
 
+/*
+ * Selects note-on, note-off, pitch bend, CC120 and CC123 messages
+ * for the FPGA note and control interface.
+ */
 static bool isPlRelevantMessage(const MidiMessage &message) {
     const uint8_t type = static_cast<uint8_t>(message.status & 0xF0U);
-    return (type == 0x80U) || (type == 0x90U) || (type == 0xB0U);
+    return type == 0x80U || type == 0x90U || type == 0xE0U ||
+           (type == 0xB0U && (message.data1 == 120U || message.data1 == 123U));
 }
 
+/*
+ * Prints note and stop-control messages when MIDI event logging is enabled.
+ */
 static void logMessage(const MidiMessage &message) {
 #if SYNTH_MIDI_LOG_EVENTS
     const uint8_t type = static_cast<uint8_t>(message.status & 0xF0U);
@@ -115,14 +148,20 @@ static void logMessage(const MidiMessage &message) {
 #endif
 }
 
-} // namespace
+}
 
+/*
+ * Resets receive state, configures the UART and connects its interrupt
+ * handler using the Vitis platform configuration. Reception begins after
+ * all initialization calls succeed.
+ */
 bool synthMidiInitialize() {
     gMidiReady = false;
     gRingHead = gRingTail = 0U;
     gDroppedBytes = gReceiveErrors = 0U;
     gReportedDroppedBytes = gReportedReceiveErrors = 0U;
     gParser.reset();
+    gMorphInput.reset();
 
     XUartPs_Config *config = XUartPs_LookupConfig(SYNTH_MIDI_UART_LOOKUP_KEY);
     if (config == 0) {
@@ -176,9 +215,14 @@ bool synthMidiInitialize() {
     return true;
 }
 
-void synthMidiService() {
+/*
+ * Processes recorded errors before reading queued bytes. Supported
+ * voice messages are sent to the FPGA. A changed CC1 value is returned
+ * as a morph target for the GUI.
+ */
+bool synthMidiService(uint16_t &morphPosition) {
     if (!gMidiReady) {
-        return;
+        return false;
     }
 
     if (gDroppedBytes != gReportedDroppedBytes) {
@@ -200,15 +244,29 @@ void synthMidiService() {
 
     uint8_t byte = 0U;
     MidiMessage message;
+    bool morphMoved = false;
     while (popMidiByte(&byte)) {
-        if (gParser.pushByte(byte, &message) && isPlRelevantMessage(message)) {
+        if (!gParser.pushByte(byte, &message)) {
+            continue;
+        }
+        if ((message.status & 0xF0U) == 0xB0U && message.data1 == 1U) {
+
+            if (gMorphInput.update(message.status & 0x0FU,
+                                   message.data2, morphPosition)) {
+                morphMoved = true;
+            }
+        } else if (isPlRelevantMessage(message)) {
             if (synthSendMidiEvent(message.status, message.data1, message.data2)) {
                 logMessage(message);
             }
         }
     }
+    return morphMoved;
 }
 
+/*
+ * Returns the MIDI initialization flag.
+ */
 bool synthMidiReady() { return gMidiReady; }
 
-} // namespace synthslate
+}

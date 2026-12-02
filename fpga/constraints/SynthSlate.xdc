@@ -1,10 +1,10 @@
-## SynthSlate Cora Z7-07S constraints: current I2S/MIDI/display plus XPT2046.
+# Assigns the Cora Z7-07S clock, audio, MIDI, display and touch signals to
+# FPGA package pins. The external signal pins use 3.3 V LVCMOS I/O.
 
-## PL 125 MHz system clock
+# 125 MHz system-clock input.
 set_property -dict { PACKAGE_PIN H16 IOSTANDARD LVCMOS33 } [get_ports { clk }]
-create_clock -name sys_clk_pin -period 8.00 -waveform {0 4} [get_ports { clk }]
 
-## Pmod JA / I2S2
+# Pmod JA audio signals.
 set_property -dict { PACKAGE_PIN Y18 IOSTANDARD LVCMOS33 } [get_ports { mclk[1] }]
 set_property -dict { PACKAGE_PIN Y19 IOSTANDARD LVCMOS33 } [get_ports { ws[1] }]
 set_property -dict { PACKAGE_PIN Y16 IOSTANDARD LVCMOS33 } [get_ports { sclk[1] }]
@@ -13,33 +13,23 @@ set_property -dict { PACKAGE_PIN U18 IOSTANDARD LVCMOS33 } [get_ports { mclk[0] 
 set_property -dict { PACKAGE_PIN U19 IOSTANDARD LVCMOS33 } [get_ports { ws[0] }]
 set_property -dict { PACKAGE_PIN W18 IOSTANDARD LVCMOS33 } [get_ports { sclk[0] }]
 
-## PS UART1 through EMIO; retained for later physical MIDI work
-set_property -dict { PACKAGE_PIN W14 IOSTANDARD LVCMOS33 } \
-    [get_ports { midi_uart_rxd }]
-set_property -dict { PACKAGE_PIN Y14 IOSTANDARD LVCMOS33 } \
-    [get_ports { midi_uart_txd }]
+# PS UART1 MIDI signals.
+set_property -dict { PACKAGE_PIN R18 IOSTANDARD LVCMOS33 } [get_ports { midi_uart_rxd }]
+set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 } [get_ports { midi_uart_txd }]
 
-## ILI9488 display, ChipKit D0-D4
-set_property -dict { PACKAGE_PIN U14 IOSTANDARD LVCMOS33 } \
-    [get_ports { ck_io0_SCK }]
-set_property -dict { PACKAGE_PIN V13 IOSTANDARD LVCMOS33 } \
-    [get_ports { ck_io1_MOSI }]
-set_property -dict { PACKAGE_PIN T14 IOSTANDARD LVCMOS33 } \
-    [get_ports { ck_io2_DC }]
-set_property -dict { PACKAGE_PIN T15 IOSTANDARD LVCMOS33 } \
-    [get_ports { ck_io3_RST }]
-set_property -dict { PACKAGE_PIN V17 IOSTANDARD LVCMOS33 } \
-    [get_ports { ck_io4_CS }]
+# Display SPI and control signals.
+set_property -dict { PACKAGE_PIN L17 IOSTANDARD LVCMOS33 } \
+    [get_ports { ck_io37_SCK }]
+set_property -dict { PACKAGE_PIN H17 IOSTANDARD LVCMOS33 } \
+    [get_ports { ck_io38_MOSI }]
+set_property -dict { PACKAGE_PIN H18 IOSTANDARD LVCMOS33 } \
+    [get_ports { ck_io39_DC }]
+set_property -dict { PACKAGE_PIN G18 IOSTANDARD LVCMOS33 } \
+    [get_ports { ck_io40_RST }]
+set_property -dict { PACKAGE_PIN L20 IOSTANDARD LVCMOS33 } \
+    [get_ports { ck_io41_CS }]
 
-## XPT2046 touch, ChipKit D5-D7
-set_property -dict { PACKAGE_PIN V18 IOSTANDARD LVCMOS33 } \
-    [get_ports { ck_io5_TOUCH_MISO }]
-set_property -dict { PACKAGE_PIN R17 IOSTANDARD LVCMOS33 } \
-    [get_ports { ck_io6_TOUCH_CS }]
-set_property -dict { PACKAGE_PIN R14 IOSTANDARD LVCMOS33 PULLUP true } \
-    [get_ports { ck_io7_TOUCH_IRQ }]
-
-## So Vivado doesn't yell at me
-set_clock_groups -asynchronous \
-    -group [get_clocks clk_fpga_0] \
-    -group [get_clocks clk_out1_design_1_clk_wiz_0_0_1]
+# Touch interrupt, input data and chip select.
+set_property -dict { PACKAGE_PIN P18 IOSTANDARD LVCMOS33 PULLUP true } [get_ports { ck_io34_TOUCH_IRQ}]
+set_property -dict { PACKAGE_PIN N17 IOSTANDARD LVCMOS33 } [get_ports { ck_io35_TOUCH_MISO }]
+set_property -dict { PACKAGE_PIN M17 IOSTANDARD LVCMOS33 } [get_ports { ck_io36_TOUCH_CS }]

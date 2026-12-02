@@ -1,3 +1,11 @@
+/*
+ * Defines touch events and the calibration used to position them on screen.
+ *
+ * TouchPoint contains pixel coordinates and contact state. TouchCalibration
+ * contains ADC limits, axis orientation and inversion settings for the
+ * 480 by 320 landscape display.
+ */
+
 #ifndef SYNTHSLATE_SYNTH_TOUCH_PORT_H
 #define SYNTHSLATE_SYNTH_TOUCH_PORT_H
 
@@ -21,7 +29,11 @@ struct TouchCalibration {
     bool invertY;
 };
 
-// Converts raw touch-controller coordinates to the landscape GUI space.
+/*
+ * Converts ADC readings to x=0..479 and y=0..319 using the calibration
+ * limits, axis swap and inversion settings. Coordinates are clamped to the
+ * calibrated range. Returns true when the limits and output pointer are valid.
+ */
 bool mapRawTouch(
     uint16_t rawX,
     uint16_t rawY,
@@ -29,10 +41,14 @@ bool mapRawTouch(
     const TouchCalibration &calibration,
     TouchPoint *point);
 
-// The generic file includes a weak no-touch fallback; xpt2046_touch.cpp in
-// this package supplies the strong hardware implementation.
+/*
+ * Writes a calibrated touch event into point and returns true when
+ * an event is available. point->pressed indicates stylus contact. The XPT2046
+ * implementation includes position filtering and release debounce. The weak
+ * fallback reports a released event.
+ */
 bool synthTouchRead(TouchPoint *point);
 
-} // namespace synthslate
+}
 
-#endif // SYNTHSLATE_SYNTH_TOUCH_PORT_H
+#endif

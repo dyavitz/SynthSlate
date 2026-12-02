@@ -1,3 +1,10 @@
+/*
+ * Declares XPT2046 touch sampling and calibration access.
+ *
+ * The controller shares PS SPI0 with the display. Its active-low PENIRQ output
+ * indicates stylus contact, and SPI conversions provide raw X/Y coordinates.
+ */
+
 #ifndef SYNTHSLATE_XPT2046_TOUCH_H
 #define SYNTHSLATE_XPT2046_TOUCH_H
 
@@ -15,14 +22,36 @@ struct RawTouchPoint {
     uint16_t y;
 };
 
-// Uses the same PS SPI0 instance as the LCD. The driver restores LCD SS0 and
-// its /8 clock before returning from every call.
+/*
+ * Attaches the initialized SPI/GPIO instances and configures PENIRQ
+ * as an input. Resets contact tracking and sends initial ADC conversions.
+ * Returns true when setup transfers succeed.
+ */
 bool synthTouchInitialize(XSpiPs *spi, XGpioPs *gpio);
+
+/*
+ * Returns true while the active-low PENIRQ input indicates contact.
+ */
 bool synthTouchIsPressed();
+
+/*
+ * Collects seven X/Y pairs and returns the median of each coordinate.
+ * An initial pair is discarded after selecting the ADC. Returns true when
+ * contact is present and the SPI transfers succeed. The display's chip
+ * select and SPI rate are restored after sampling.
+ */
 bool synthTouchReadRaw(RawTouchPoint *point);
+
+/*
+ * Copies the coordinate mapping used by future touch reads.
+ */
 void synthTouchSetCalibration(const TouchCalibration &calibration);
+
+/*
+ * Returns a reference to the coordinate mapping currently used by the driver.
+ */
 const TouchCalibration &synthTouchCalibration();
 
-} // namespace synthslate
+}
 
-#endif // SYNTHSLATE_XPT2046_TOUCH_H
+#endif

@@ -1,3 +1,11 @@
+/*
+ * Reads and writes the five waveform presets on the SD card.
+ *
+ * FatFS provides file access. WAV parsing converts imported samples into the
+ * 2048-sample frame format, and export writes the frames as mono PCM16 data
+ * with wavetable frame metadata.
+ */
+
 #include "synth_preset_store.h"
 
 #include <stdio.h>
@@ -18,12 +26,18 @@ static const uint16_t kWaveFloat = 0x0003U;
 static const uint16_t kWaveExtensible = 0xFFFEU;
 static const uint32_t kExportSampleRate = 44100U;
 
+/*
+ * Combines two little-endian bytes into a 16-bit WAV field.
+ */
 static uint16_t readLe16(const uint8_t *bytes) {
     return static_cast<uint16_t>(
         static_cast<uint16_t>(bytes[0]) |
         (static_cast<uint16_t>(bytes[1]) << 8));
 }
 
+/*
+ * Combines four little-endian bytes into a 32-bit RIFF field.
+ */
 static uint32_t readLe32(const uint8_t *bytes) {
     return static_cast<uint32_t>(bytes[0]) |
            (static_cast<uint32_t>(bytes[1]) << 8) |
@@ -31,11 +45,17 @@ static uint32_t readLe32(const uint8_t *bytes) {
            (static_cast<uint32_t>(bytes[3]) << 24);
 }
 
+/*
+ * Writes a 16-bit field or PCM sample in little-endian byte order.
+ */
 static void writeLe16(uint8_t *bytes, uint16_t value) {
     bytes[0] = static_cast<uint8_t>(value & 0xFFU);
     bytes[1] = static_cast<uint8_t>((value >> 8) & 0xFFU);
 }
 
+/*
+ * Writes a 32-bit RIFF size or format field in little-endian byte order.
+ */
 static void writeLe32(uint8_t *bytes, uint32_t value) {
     bytes[0] = static_cast<uint8_t>(value & 0xFFU);
     bytes[1] = static_cast<uint8_t>((value >> 8) & 0xFFU);
@@ -43,26 +63,45 @@ static void writeLe32(uint8_t *bytes, uint32_t value) {
     bytes[3] = static_cast<uint8_t>((value >> 24) & 0xFFU);
 }
 
+/*
+ * Formats the configured volume and zero-based slot as preset1.wav
+ * through preset5.wav.
+ */
 static void presetPath(uint8_t slot, char path[24]) {
     snprintf(path, 24U, SYNTH_PRESET_VOLUME "/preset%u.wav", slot + 1U);
 }
 
+/*
+ * Reads the requested byte count and returns true when FatFS reports
+ * success and supplies the full buffer.
+ */
 static bool readExact(FIL *file, void *destination, UINT byteCount) {
     UINT received = 0U;
     return (f_read(file, destination, byteCount, &received) == FR_OK) &&
            (received == byteCount);
 }
 
+/*
+ * Writes the requested byte count and returns true when FatFS reports
+ * success and accepts every byte.
+ */
 static bool writeExact(FIL *file, const void *source, UINT byteCount) {
     UINT written = 0U;
     return (f_write(file, source, byteCount, &written) == FR_OK) &&
            (written == byteCount);
 }
 
+/*
+ * Moves the file position to the supplied absolute byte offset.
+ */
 static bool seekTo(FIL *file, uint32_t offset) {
     return f_lseek(file, static_cast<FSIZE_t>(offset)) == FR_OK;
 }
 
+/*
+ * Reads the decimal frame length following the <!> marker in a clm
+ * chunk. Missing or out-of-range values return zero.
+ */
 static uint16_t parseClmFrameLength(const char *text) {
     if (text == 0) {
         return 0U;
@@ -85,6 +124,11 @@ static uint16_t parseClmFrameLength(const char *text) {
     return foundDigit ? static_cast<uint16_t>(value) : 0U;
 }
 
+/*
+ * Converts supported PCM encodings to signed 16-bit samples.
+ * Eight-bit WAV data is centered around 128. Wider signed formats
+ * retain their upper 16 bits.
+ */
 static int16_t decodeIntegerSample(const uint8_t *bytes, uint16_t bits) {
     if (bits == 8U) {
         return static_cast<int16_t>(
@@ -107,6 +151,10 @@ static int16_t decodeIntegerSample(const uint8_t *bytes, uint16_t bits) {
     return static_cast<int16_t>(static_cast<int32_t>(packed) >> 16);
 }
 
+/*
+ * Converts a float32 sample to signed 16-bit amplitude after limiting
+ * it to +/-1. Non-finite inputs produce zero.
+ */
 static int16_t decodeFloatSample(const uint8_t *bytes) {
     const uint32_t packed = readLe32(bytes);
     if ((packed & 0x7F800000U) == 0x7F800000U) {
@@ -123,6 +171,11 @@ static int16_t decodeFloatSample(const uint8_t *bytes) {
     return static_cast<int16_t>(value * 32767.0F);
 }
 
+/*
+ * Reads the RIFF chunks to locate the format, frame metadata and
+ * sample data. Validates the layout, converts and averages channels,
+ * then stores complete 2048-sample frames in the output table.
+ */
 static bool loadWaveFile(const char *path, WavetableData *wavetable) {
     FIL file;
     FRESULT result = f_open(&file, path, FA_READ);
@@ -321,6 +374,11 @@ static bool loadWaveFile(const char *path, WavetableData *wavetable) {
     return true;
 }
 
+/*
+ * Writes the WAV header, clm frame marker and PCM16 sample data,
+ * then synchronizes and closes the file. The header uses a 44100 Hz
+ * interchange rate.
+ */
 static bool saveWaveFile(const char *path, const WavetableData &wavetable) {
     if ((wavetable.frameCount == 0U) ||
         (wavetable.frameCount > kMaxWavetableFrames)) {
@@ -404,8 +462,12 @@ static bool saveWaveFile(const char *path, const WavetableData &wavetable) {
     return true;
 }
 
-} // namespace
+}
 
+/*
+ * Mounts the configured logical volume and records the result.
+ * The XilFFS partition table maps that volume to the SD partition.
+ */
 bool synthPresetStoreInitialize() {
     const FRESULT result = f_mount(&gFatFs, SYNTH_PRESET_VOLUME "/", 1U);
     gMounted = result == FR_OK;
@@ -419,10 +481,16 @@ bool synthPresetStoreInitialize() {
     return gMounted;
 }
 
+/*
+ * Returns the stored mount state.
+ */
 bool synthPresetStoreReady() {
     return gMounted;
 }
 
+/*
+ * Checks the slot range and mount state, then queries the file with f_stat.
+ */
 bool synthPresetExists(uint8_t slot, void *context) {
     (void)context;
     if (!gMounted || (slot >= 5U)) {
@@ -434,6 +502,9 @@ bool synthPresetExists(uint8_t slot, void *context) {
     return f_stat(path, &info) == FR_OK;
 }
 
+/*
+ * Constructs the slot filename and passes the destination to the WAV reader.
+ */
 bool synthPresetLoad(
     uint8_t slot,
     WavetableData *wavetable,
@@ -448,6 +519,9 @@ bool synthPresetLoad(
     return loadWaveFile(path, wavetable);
 }
 
+/*
+ * Constructs the slot filename and passes its waveform frames to the WAV writer.
+ */
 bool synthPresetSave(
     uint8_t slot,
     const WavetableData *wavetable,
@@ -462,8 +536,11 @@ bool synthPresetSave(
     return saveWaveFile(path, *wavetable);
 }
 
+/*
+ * Returns the shared buffer containing the latest SD status text.
+ */
 const char *synthPresetStoreMessage() {
     return gMessage;
 }
 
-} // namespace synthslate
+}

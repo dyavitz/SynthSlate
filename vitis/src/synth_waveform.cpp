@@ -1,3 +1,10 @@
+/*
+ * Converts drawing strokes into periodic waveform samples.
+ *
+ * The processing includes curve smoothing, horizontal span mapping, STEP
+ * corners, DC removal, resampling and phase alignment between waveform frames.
+ */
+
 #include "synth_waveform.h"
 
 #include <string.h>
@@ -5,6 +12,9 @@
 namespace synthslate {
 namespace {
 
+/*
+ * Limits a widened sample calculation to the signed 16-bit range.
+ */
 static int16_t clampToInt16(int32_t value) {
     if (value > 32767) {
         return 32767;
@@ -15,10 +25,16 @@ static int16_t clampToInt16(int32_t value) {
     return static_cast<int16_t>(value);
 }
 
+/*
+ * Calculates the magnitude of sample and coordinate differences.
+ */
 static int32_t absolute32(int32_t value) {
     return (value < 0) ? -value : value;
 }
 
+/*
+ * Selects the middle of three amplitudes to reject a single-sample spike.
+ */
 static int16_t medianOfThree(int16_t a, int16_t b, int16_t c) {
     if (a > b) {
         const int16_t temporary = a;
@@ -36,10 +52,12 @@ static int16_t medianOfThree(int16_t a, int16_t b, int16_t c) {
     return b;
 }
 
+/*
+ * Expresses amplitude changes in approximate screen-pixel units
+ * so the STEP tool can compare horizontal and vertical movement.
+ */
 static int32_t stepCoordinateY(int16_t amplitude) {
-    // Put X and Y in the same 0..255 coordinate scale before measuring path
-    // error. The sign is irrelevant to distance, but this orientation matches
-    // the screen: larger amplitude is visually higher.
+
     return static_cast<int32_t>(32767 - amplitude) >> 8;
 }
 
@@ -49,6 +67,9 @@ enum StepAxis {
     STEP_AXIS_VERTICAL
 };
 
+/*
+ * Adds a bounded phase/amplitude corner to the simplified STEP path.
+ */
 static void appendStepVertex(
     StrokePoint *vertices,
     uint16_t *vertexCount,
@@ -69,6 +90,10 @@ static void appendStepVertex(
     }
 }
 
+/*
+ * Examines sustained stroke direction to select horizontal sections
+ * and vertical transitions. Confirmed direction changes define the corners.
+ */
 static uint16_t simplifyStepStroke(
     const StrokePoint *points,
     uint16_t pointCount,
@@ -210,10 +235,13 @@ static uint16_t simplifyStepStroke(
     return vertexCount;
 }
 
+/*
+ * Applies a median pass followed by two edge-aware weighted passes
+ * after release. Large amplitude differences reduce averaging across
+ * sharp transitions.
+ */
 static void smoothFreehand(int16_t waveform[kDrawSampleCount]) {
-    // This deliberately runs after release. A median pass removes narrow
-    // stylus spikes, then two small bilateral-like passes average ordinary
-    // hand tremor without averaging across a large intentional edge.
+
     int16_t first[kDrawSampleCount];
     int16_t second[kDrawSampleCount];
     for (uint16_t i = 0U; i < kDrawSampleCount; ++i) {
@@ -257,13 +285,16 @@ static void smoothFreehand(int16_t waveform[kDrawSampleCount]) {
     memcpy(waveform, first, sizeof(first));
 }
 
+/*
+ * Calculates the cycle mean with a wide sum and subtracts the rounded
+ * mean from every sample.
+ */
 static void removeDc(int16_t table[kPlTableSampleCount]) {
     int64_t sum = 0;
     for (uint16_t i = 0; i < kPlTableSampleCount; ++i) {
         sum += table[i];
     }
 
-    // Round toward the nearest integer instead of truncating a negative mean.
     const int32_t mean = (sum >= 0)
         ? static_cast<int32_t>((sum + (kPlTableSampleCount / 2)) /
                                kPlTableSampleCount)
@@ -275,6 +306,9 @@ static void removeDc(int16_t table[kPlTableSampleCount]) {
     }
 }
 
+/*
+ * Scales a nonzero drawing toward the configured peak amplitude.
+ */
 static void normalize(int16_t table[kPlTableSampleCount]) {
     int32_t peak = 0;
     for (uint16_t i = 0; i < kPlTableSampleCount; ++i) {
@@ -288,8 +322,6 @@ static void normalize(int16_t table[kPlTableSampleCount]) {
         return;
     }
 
-    // Leave 25% sample headroom in the PS table. The PL additionally divides
-    // the voice sum by eight and applies a -6 dB master safety gain.
     static const int32_t kTargetPeak = 24576;
     for (uint16_t i = 0; i < kPlTableSampleCount; ++i) {
         const int64_t scaled = static_cast<int64_t>(table[i]) * kTargetPeak;
@@ -297,6 +329,9 @@ static void normalize(int16_t table[kPlTableSampleCount]) {
     }
 }
 
+/*
+ * Reduces amplitude when the imported cycle exceeds the peak limit.
+ */
 static void limitPeak(int16_t table[kPlTableSampleCount]) {
     int32_t peak = 0;
     for (uint16_t i = 0; i < kPlTableSampleCount; ++i) {
@@ -317,10 +352,14 @@ static void limitPeak(int16_t table[kPlTableSampleCount]) {
     }
 }
 
+/*
+ * Detects a large final-to-first sample jump and connects nearby
+ * anchor points with a smoothstep curve. Small boundary jumps retain
+ * their existing samples.
+ */
 static void bridgeLargeLoopDiscontinuity(
     int16_t table[kPlTableSampleCount]) {
-    // 2% of the signed 16-bit full span is about 1311 counts. If the direct
-    // last-to-first step is already below that, preserve the user's cycle.
+
     static const int32_t kBridgeThreshold = 1310;
     const int32_t wrapStep = absolute32(
         static_cast<int32_t>(table[0]) - table[kPlTableSampleCount - 1U]);
@@ -328,9 +367,6 @@ static void bridgeLargeLoopDiscontinuity(
         return;
     }
 
-    // Bridge only 64 samples on either side of the seam (6.25% total). A cubic
-    // smoothstep reaches the untouched anchors with zero slope, avoiding a
-    // click while retaining the remaining 93.75% of the drawn shape.
     static const uint16_t kHalfWidth = 64U;
     static const uint16_t kIntervals = (2U * kHalfWidth) + 1U;
     const uint16_t leftIndex =
@@ -352,11 +388,13 @@ static void bridgeLargeLoopDiscontinuity(
     }
 }
 
-} // namespace
+}
 
+/*
+ * Generates the default triangle with integer amplitude calculations.
+ */
 void makeDefaultWaveform(int16_t waveform[kDrawSampleCount]) {
-    // One triangle-wave cycle beginning and ending near zero. This avoids a
-    // libm dependency in the bare-metal application.
+
     for (uint16_t i = 0; i < kDrawSampleCount; ++i) {
         int32_t value;
         if (i < 64U) {
@@ -370,6 +408,11 @@ void makeDefaultWaveform(int16_t waveform[kDrawSampleCount]) {
     }
 }
 
+/*
+ * Converts the completed point list using the selected drawing tool
+ * and horizontal mapping. STEP first simplifies the gesture into corners,
+ * and FREE applies smoothing to the connected trace.
+ */
 bool buildEditorWaveform(
     const StrokePoint *points,
     uint16_t pointCount,
@@ -380,10 +423,6 @@ bool buildEditorWaveform(
         return false;
     }
 
-    // STEP needs the whole gesture before it can distinguish touch wobble
-    // from a real corner. Axis-lock the raw path to a small orthogonal vertex
-    // list, then use the sample-and-hold renderer. FREE retains every
-    // accepted touch point.
     static const uint16_t kMaximumStepVertices = 128U;
     StrokePoint stepVertices[kMaximumStepVertices];
     const StrokePoint *renderPoints = points;
@@ -504,14 +543,16 @@ bool buildEditorWaveform(
     return true;
 }
 
+/*
+ * Resamples FREE with linear interpolation and STEP with held levels.
+ * DC removal and normalization are repeated after FREE boundary processing
+ * to account for the modified samples.
+ */
 void conditionWaveform(
     const int16_t waveform[kDrawSampleCount],
     int16_t table[kPlTableSampleCount],
     bool preserveHardEdges) {
 
-    // FREE has already received post-release edge-aware smoothing, but this
-    // final median pass catches any remaining one-bin spike. STEP bypasses it
-    // so narrow pulses and deliberate vertical transitions remain exact.
     int16_t smoothed[kDrawSampleCount];
     for (uint16_t i = 0; i < kDrawSampleCount; ++i) {
         const uint16_t im1 = static_cast<uint16_t>((i + 255U) & 0x00FFU);
@@ -520,8 +561,6 @@ void conditionWaveform(
             medianOfThree(waveform[im1], waveform[i], waveform[ip1]);
     }
 
-    // kPlTableSampleCount is exactly eight times kDrawSampleCount. Keeping the
-    // generic Q16 interpolation here makes the intended phase mapping obvious.
     for (uint16_t n = 0; n < kPlTableSampleCount; ++n) {
         const uint32_t positionQ16 = static_cast<uint32_t>(
             (static_cast<uint64_t>(n) * kDrawSampleCount * 65536U) /
@@ -531,8 +570,7 @@ void conditionWaveform(
         const uint16_t fraction = static_cast<uint16_t>(positionQ16 & 0xFFFFU);
         const int32_t a = smoothed[index];
         if (preserveHardEdges) {
-            // STEP is a true zero-order hold: no eight-sample diagonal ramp is
-            // inserted between adjacent editor levels.
+
             table[n] = static_cast<int16_t>(a);
         } else {
             const int32_t delta = static_cast<int32_t>(smoothed[next]) - a;
@@ -552,6 +590,9 @@ void conditionWaveform(
     normalize(table);
 }
 
+/*
+ * Applies DC and boundary processing with attenuation-only peak limiting.
+ */
 void sanitizeImportedFrame(int16_t table[kPlTableSampleCount]) {
     if (table == 0) {
         return;
@@ -564,6 +605,11 @@ void sanitizeImportedFrame(int16_t table[kPlTableSampleCount]) {
     limitPeak(table);
 }
 
+/*
+ * Finds a coarse circular correlation using eight-sample block sums,
+ * then compares nearby shifts at full resolution. A temporary buffer
+ * holds the rotated candidate during the final copy.
+ */
 uint16_t alignFramePhase(
     const int16_t reference[kPlTableSampleCount],
     int16_t candidate[kPlTableSampleCount]) {
@@ -571,11 +617,6 @@ uint16_t alignFramePhase(
         return 0U;
     }
 
-    // Average contiguous eight-sample blocks for the coarse search. Simply
-    // taking every eighth sample is fast, but a shift that is not divisible
-    // by eight makes those samples unrelated and can select a false peak.
-    // Box sums preserve overlap, so the coarse result remains within one
-    // eight-sample bin and the full-resolution refinement can finish it.
     int32_t referenceCoarse[kDrawSampleCount];
     int32_t candidateCoarse[kDrawSampleCount];
     for (uint16_t block = 0U; block < kDrawSampleCount; ++block) {
@@ -641,6 +682,9 @@ uint16_t alignFramePhase(
     return bestShift;
 }
 
+/*
+ * Processes frames in order, aligning each to its already-aligned predecessor.
+ */
 void alignWavetablePhases(WavetableData *wavetable) {
     if ((wavetable == 0) || (wavetable->frameCount < 2U)) {
         return;
@@ -655,6 +699,11 @@ void alignWavetablePhases(WavetableData *wavetable) {
     }
 }
 
+/*
+ * Selects adjacent frames from the full frame count and blends them
+ * using widened integer arithmetic. Endpoint positions select the exact
+ * first and last frames.
+ */
 void morphWavetable(
     const WavetableData &wavetable,
     uint16_t position,
@@ -709,6 +758,9 @@ void morphWavetable(
     }
 }
 
+/*
+ * Selects evenly spaced full-resolution samples for the editor array.
+ */
 void downsampleTableForEditor(
     const int16_t table[kPlTableSampleCount],
     int16_t waveform[kDrawSampleCount]) {
@@ -724,6 +776,10 @@ void downsampleTableForEditor(
     }
 }
 
+/*
+ * Uses widened differences and explicit endpoint cases to blend
+ * the displayed A/B traces.
+ */
 void blendEditorWaveforms(
     const int16_t left[kDrawSampleCount],
     const int16_t right[kDrawSampleCount],
@@ -749,6 +805,9 @@ void blendEditorWaveforms(
     }
 }
 
+/*
+ * Measures every adjacent step, including the cycle boundary.
+ */
 uint16_t maximumAdjacentDifference(const int16_t *samples, uint16_t count) {
     if ((samples == 0) || (count < 2U)) {
         return 0U;
@@ -766,6 +825,9 @@ uint16_t maximumAdjacentDifference(const int16_t *samples, uint16_t count) {
     return static_cast<uint16_t>(maximum);
 }
 
+/*
+ * Uses a 64-bit accumulator for the sum, then divides by the sample count.
+ */
 int32_t waveformMean(const int16_t *samples, uint16_t count) {
     if ((samples == 0) || (count == 0U)) {
         return 0;
@@ -778,6 +840,9 @@ int32_t waveformMean(const int16_t *samples, uint16_t count) {
     return static_cast<int32_t>(sum / count);
 }
 
+/*
+ * Widens the first and last values before calculating their difference.
+ */
 uint16_t endpointDifference(const int16_t *samples, uint16_t count) {
     if ((samples == 0) || (count < 2U)) {
         return 0U;
@@ -791,4 +856,4 @@ uint16_t endpointDifference(const int16_t *samples, uint16_t count) {
     return static_cast<uint16_t>(difference);
 }
 
-} // namespace synthslate
+}

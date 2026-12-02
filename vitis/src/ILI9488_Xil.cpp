@@ -1,16 +1,12 @@
 /*
-This is the port of Jaret Burkett's ILI9488 Arduino library to AMD Xilinx SoCs.
+ * Sends ILI9488 display commands and pixel data through the Xilinx SPI driver.
+ * GPIO signals control display reset and data/command selection. The driver
+ * implements the drawing primitives used by Adafruit_GFX.
+ *
+ * Source: https://github.com/viktor-nikolov/ILI9488-Xilinx
+ */
 
-I removed all Arduino-specific code, optimized SPI writes for the DMA capabilities
-of Xilinx SPI libraries and did other modifications.
-
-Tested on AMD Xilinx Zynq-7000 SoC and Artix-7 FPGA (using MicroBlaze CPU) with
-following display: http://www.lcdwiki.com/3.5inch_SPI_Module_ILI9488_SKU:MSP3520
-
-Published on GitHub: https://github.com/viktor-nikolov/ILI9488-Xilinx
-I must also port the Adafruit_GFX library: https://github.com/adafruit/Adafruit-GFX-Library
-Original ILI9488 Arduino library: https://github.com/jaretburkett/ILI9488
-
+/*
 BSD 2-Clause License:
 
 Copyright (c) 2023 Viktor Nikolov for porting to AMD Xilinx SoCs
@@ -35,6 +31,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
+
 
 #include "ILI9488_Xil.h"
 

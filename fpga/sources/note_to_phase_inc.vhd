@@ -1,9 +1,14 @@
+-- Converts a MIDI note number into a 24-bit oscillator phase increment.
+--
+-- The lookup table contains increments for a 48 kHz sample rate. Adding an
+-- increment once per sample produces f = increment * 48000 / 2**24.
+-- i_note(6 downto 0) selects one of 128 entries, and i_active='0' produces zero.
+-- The lookup is combinational. The voice engine applies pitch bend to its result.
+
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
--- turns a MIDI note number into the phase increment used by the oscillator.
--- the lookup stays combinational and the phase accumulator handles the timing.
 entity note_to_phase_inc_24 is
     port (
         i_note      : in  std_logic_vector(7 downto 0);
@@ -17,7 +22,7 @@ architecture rtl of note_to_phase_inc_24 is
     type t_phase_lut is array (0 to 127) of std_logic_vector(23 downto 0);
 
     constant C_MIDI_PHASE_LUT : t_phase_lut := (
-          0 => x"000B2A", -- C-1
+          0 => x"000B2A",
           1 => x"000BD4",
           2 => x"000C88",
           3 => x"000D46",
@@ -29,7 +34,7 @@ architecture rtl of note_to_phase_inc_24 is
           9 => x"0012C6",
          10 => x"0013E4",
          11 => x"001513",
-         12 => x"001653", -- C0
+         12 => x"001653",
          13 => x"0017A7",
          14 => x"00190F",
          15 => x"001A8D",
@@ -41,7 +46,7 @@ architecture rtl of note_to_phase_inc_24 is
          21 => x"00258C",
          22 => x"0027C8",
          23 => x"002A25",
-         24 => x"002CA7", -- C1
+         24 => x"002CA7",
          25 => x"002F4E",
          26 => x"00321E",
          27 => x"003519",
@@ -53,7 +58,7 @@ architecture rtl of note_to_phase_inc_24 is
          33 => x"004B18",
          34 => x"004F8F",
          35 => x"00544A",
-         36 => x"00594D", -- C2
+         36 => x"00594D",
          37 => x"005E9D",
          38 => x"00643D",
          39 => x"006A33",
@@ -65,7 +70,7 @@ architecture rtl of note_to_phase_inc_24 is
          45 => x"009630",
          46 => x"009F1E",
          47 => x"00A894",
-         48 => x"00B29A", -- C3
+         48 => x"00B29A",
          49 => x"00BD39",
          50 => x"00C87A",
          51 => x"00D465",
@@ -77,7 +82,7 @@ architecture rtl of note_to_phase_inc_24 is
          57 => x"012C60",
          58 => x"013E3C",
          59 => x"015128",
-         60 => x"016535", -- C4
+         60 => x"016535",
          61 => x"017A72",
          62 => x"0190F3",
          63 => x"01A8CB",
@@ -86,10 +91,10 @@ architecture rtl of note_to_phase_inc_24 is
          66 => x"01F92A",
          67 => x"021734",
          68 => x"023708",
-         69 => x"0258BF", -- A4
+         69 => x"0258BF",
          70 => x"027C78",
          71 => x"02A251",
-         72 => x"02CA6A", -- C5
+         72 => x"02CA6A",
          73 => x"02F4E5",
          74 => x"0321E7",
          75 => x"035196",
@@ -101,7 +106,7 @@ architecture rtl of note_to_phase_inc_24 is
          81 => x"04B17E",
          82 => x"04F8F0",
          83 => x"0544A1",
-         84 => x"0594D3", -- C6
+         84 => x"0594D3",
          85 => x"05E9C9",
          86 => x"0643CD",
          87 => x"06A32B",
@@ -113,7 +118,7 @@ architecture rtl of note_to_phase_inc_24 is
          93 => x"0962FD",
          94 => x"09F1E0",
          95 => x"0A8943",
-         96 => x"0B29A6", -- C7
+         96 => x"0B29A6",
          97 => x"0BD393",
          98 => x"0C879A",
          99 => x"0D4656",
@@ -125,7 +130,7 @@ architecture rtl of note_to_phase_inc_24 is
         105 => x"12C5F9",
         106 => x"13E3C0",
         107 => x"151286",
-        108 => x"16534C", -- C8
+        108 => x"16534C",
         109 => x"17A726",
         110 => x"190F34",
         111 => x"1A8CAC",
@@ -137,7 +142,7 @@ architecture rtl of note_to_phase_inc_24 is
         117 => x"258BF2",
         118 => x"27C781",
         119 => x"2A250C",
-        120 => x"2CA698", -- C9
+        120 => x"2CA698",
         121 => x"2F4E4B",
         122 => x"321E69",
         123 => x"351958",

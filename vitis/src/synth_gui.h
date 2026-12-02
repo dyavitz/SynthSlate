@@ -1,3 +1,11 @@
+/*
+ * Declares the touchscreen interface and its application callbacks.
+ *
+ * SynthGui stores the endpoint waveforms, drawing settings and control state.
+ * Its callbacks receive waveform data and parameter changes when the user
+ * completes a drawing or moves a control.
+ */
+
 #ifndef SYNTHSLATE_SYNTH_GUI_H
 #define SYNTHSLATE_SYNTH_GUI_H
 
@@ -9,22 +17,29 @@
 
 namespace synthslate {
 
-// All callbacks are optional. Buffers are owned by the GUI and remain valid
-// only for the duration documented by each callback.
 struct GuiCallbacks {
+    // Application data forwarded to each callback.
     void *context;
 
+    /*
+     * Receives the selected 256-point editor waveform.
+     */
     void (*waveformChanged)(
         const int16_t *waveform,
         uint16_t sampleCount,
         void *context);
 
-    void (*envelopeChanged)(
+    /*
+     * Applies ADSR settings and returns the hardware update result.
+     */
+    bool (*envelopeChanged)(
         const EnvelopeSettings *envelope,
         void *context);
 
-    // Uploads one already conditioned 2048-sample endpoint. Frame is 0 for A
-    // and 1 for B. The PL performs interpolation after both are resident.
+    /*
+     * Uploads endpoint 0 (A) or 1 (B) from 2048 processed samples.
+     * The GUI can update the sample buffer after the callback returns.
+     */
     bool (*uploadFrameToPl)(
         uint8_t frame,
         const int16_t *table,
@@ -32,65 +47,188 @@ struct GuiCallbacks {
         const EnvelopeSettings *envelope,
         void *context);
 
-    // Changes only the PL interpolation target. No table data is transferred.
+    /*
+     * Sends the 16-bit morph target to the FPGA.
+     */
     bool (*setMorphOnPl)(uint16_t position, void *context);
 
+    /*
+     * Requests a velocity-response change and returns its result.
+     */
+    bool (*velocityChanged)(bool enabled, void *context);
+
+    /*
+     * Starts or stops the PLAY note and returns the request result.
+     */
     bool (*auditionChanged)(bool enabled, void *context);
 
-    // SD-card hooks. Slot is zero based; the filenames are preset1.wav through
-    // preset5.wav in the supplied FatFs backend.
+    /*
+     * Reports whether the file for slot 0..4 exists.
+     */
     bool (*presetExists)(uint8_t slot, void *context);
+
+    /*
+     * Reads a preset into the supplied waveform-data structure.
+     */
     bool (*presetLoad)(
         uint8_t slot,
         WavetableData *wavetable,
         void *context);
+
+    /*
+     * Writes the supplied waveform frames to a preset slot.
+     */
     bool (*presetSave)(
         uint8_t slot,
         const WavetableData *wavetable,
         void *context);
 
-    // Used for UART status now that the lower screen row becomes the morph
-    // slider whenever a multi-frame wavetable is active.
+    /*
+     * Receives the current interface status text.
+     */
     void (*statusChanged)(const char *message, void *context);
 };
 
 class SynthGui {
 public:
+
+    /*
+     * Initializes the editing buffers and control state for the supplied
+     * display. begin() draws the interface after hardware initialization.
+     */
     explicit SynthGui(ILI9488 &display);
 
-    // Call only after ILI9488::init() and setRotation(1).
+    /*
+     * Loads the preset-availability indicators and draws the initial
+     * interface in landscape orientation.
+     */
     void begin();
 
-    // Coordinates must already be calibrated landscape screen coordinates:
-    // x=0..479, y=0..319. Call on both press and release transitions.
+    /*
+     * Processes a calibrated press, movement or release. The target is
+     * selected when the press begins. Drawing is processed and uploaded when
+     * the release event arrives.
+     */
     void handleTouch(int16_t x, int16_t y, bool pressed);
 
+    /*
+     * Copies the callback table used for FPGA controls, preset access and
+     * status messages.
+     */
     void setCallbacks(const GuiCallbacks &callbacks);
+
+    /*
+     * Uploads the current A/B endpoints and morph setting through the
+     * registered hardware callbacks.
+     */
     void forceApply();
-    void setPlReady(bool ready);
+
+    /*
+     * Updates the velocity button to match the supplied enabled state.
+     */
+    void setVelocityState(bool enabled);
+
+    /*
+     * Applies a MIDI morph target through the common morph update path.
+     * Resets the remembered touchscreen step so the next slider movement can
+     * change the target.
+     */
+    void setMidiMorphPosition(uint16_t position);
+
+    /*
+     * Advances the preview countdown and redraws the waveform when it
+     * expires. The main loop calls this after processing input.
+     */
+    void serviceMorphPreview();
+
+    /*
+     * Stores a bounded status string and passes it to the status callback.
+     * The footer also displays the message when the morph slider is unavailable.
+     */
     void setStatus(const char *message);
 
+    /*
+     * Returns the selected endpoint's 256-point editor array. Drawing or
+     * preset recall updates the contents of this array.
+     */
     const int16_t *drawnWaveform() const {
         return editWaveforms_[activeFrame_];
     }
+
+    /*
+     * Returns the 256-point waveform used by the current plot. This is
+     * the active morph preview or the selected endpoint.
+     */
     const int16_t *displayedWaveform() const {
         return showMorphPreview_ ? previewWaveform_ :
                                    editWaveforms_[activeFrame_];
     }
+
+    /*
+     * Returns the editor array for endpoint 0 (A) or 1 (B). An invalid
+     * endpoint index returns a null pointer.
+     */
     const int16_t *frameWaveform(uint8_t frame) const {
         return (frame < 2U) ? editWaveforms_[frame] : 0;
     }
+
+    /*
+     * Returns the 2048-sample frame at the active editor index in the
+     * stored wavetable. An imported table retains its original frame ordering.
+     */
     const int16_t *conditionedTable() const {
         return wavetable_.frames[activeFrame_];
     }
+
+    /*
+     * Returns a reference to the full processor-side wavetable, including
+     * all retained imported frames.
+     */
     const WavetableData &wavetable() const { return wavetable_; }
+
+    /*
+     * Returns the current ADSR settings in milliseconds and sustain percent.
+     */
     const EnvelopeSettings &envelope() const { return envelope_; }
+
+    /*
+     * Returns the selected preset slot, numbered 0..4.
+     */
     uint8_t selectedPreset() const { return selectedPreset_; }
+
+    /*
+     * Returns the selected editing endpoint, 0 for A or 1 for B.
+     */
     uint8_t activeDrawFrame() const { return activeFrame_; }
+
+    /*
+     * Returns the current morph target from 0..65535.
+     */
     uint16_t morphPosition() const { return morphPosition_; }
+
+    /*
+     * Reports whether velocity response is enabled in the GUI state.
+     */
+    bool velocityEnabled() const { return velocityEnabled_; }
+
+    /*
+     * Reports whether the local PLAY note is enabled in the GUI state.
+     */
     bool auditionEnabled() const { return auditionEnabled_; }
+
+    /*
+     * Returns the FREE or STEP setting used for drawing strokes.
+     */
     DrawingTool drawingTool() const { return drawingTool_; }
+
+    /*
+     * Returns the FIT or ABS setting used to map a stroke across the cycle.
+     */
     SpanMode spanMode() const { return spanMode_; }
+
+    /*
+     * Reports whether the plot is displaying an interpolated waveform.
+     */
     bool showingMorphPreview() const { return showMorphPreview_; }
 
 private:
@@ -101,6 +239,7 @@ private:
         TARGET_FRAME_B,
         TARGET_DRAW_TOOL,
         TARGET_SPAN_MODE,
+        TARGET_VELOCITY,
         TARGET_ATTACK,
         TARGET_DECAY,
         TARGET_SUSTAIN,
@@ -119,6 +258,7 @@ private:
     ILI9488 &display_;
     GuiCallbacks callbacks_;
     EnvelopeSettings envelope_;
+    uint8_t envelopePositions_[4];
     WavetableData wavetable_;
     int16_t editWaveforms_[2][kDrawSampleCount];
     int16_t previewWaveform_[kDrawSampleCount];
@@ -136,12 +276,16 @@ private:
     DrawingTool drawingTool_;
     SpanMode spanMode_;
     bool begun_;
-    bool plReady_;
+    bool velocityEnabled_;
+    bool envelopeSynced_;
     bool auditionEnabled_;
     bool previousPressed_;
     TouchTarget activeTarget_;
     bool showMorphPreview_;
-    uint16_t lastMorphPreviewBucket_;
+    uint8_t morphPreviewDelay_;
+    uint16_t lastTouchMorphStep_;
+    int16_t lastMorphKnobX_;
+    int16_t lastMorphPercent_;
 
     bool strokeHasPoint_;
     int16_t strokeLastX_;
@@ -149,20 +293,86 @@ private:
 
     char status_[64];
 
+    /*
+     * Draws the background and every interface panel from the current state.
+     */
     void drawWholeScreen();
+
+    /*
+     * Draws the title and the drawing-tool and span-mode buttons.
+     */
     void drawHeader();
+
+    /*
+     * Redraws the velocity button using its enabled state.
+     */
+    void drawVelocityButton();
+
+    /*
+     * Draws the waveform panel, grid, trace and endpoint tabs.
+     */
     void drawWaveformPanel();
+
+    /*
+     * Clears the plot and draws its phase and amplitude reference lines.
+     */
     void drawWaveformGrid();
+
+    /*
+     * Redraws the grid and waveform within the plot rectangle.
+     */
     void drawWaveformPlot();
+
+    /*
+     * Draws the selected waveform or morph preview. STEP endpoints use
+     * horizontal segments and vertical transitions. Other traces connect samples
+     * with straight line segments.
+     */
     void drawWaveformTrace();
+
+    /*
+     * Draws the A/B tabs and highlights the selected endpoint.
+     */
     void drawFrameTabs();
+
+    /*
+     * Draws the ADSR panel and its four controls.
+     */
     void drawEnvelopePanel();
+
+    /*
+     * Redraws slider 0..3, including its value label and thumb position.
+     */
     void drawEnvelopeSlider(uint8_t index);
+
+    /*
+     * Draws the five preset selectors and PLAY, CLEAR and SAVE buttons.
+     */
     void drawBottomControls();
+
+    /*
+     * Draws one preset selector using its selected and file-available states.
+     */
     void drawPresetButton(uint8_t slot);
+
+    /*
+     * Draws the footer status message or the available morph control.
+     */
     void drawStatusArea();
+
+    /*
+     * Draws the complete morph track and initializes its indicator state.
+     */
     void drawMorphSlider();
 
+    /*
+     * Updates the slider thumb and percentage for the current morph target.
+     */
+    void drawMorphIndicator();
+
+    /*
+     * Draws a string at the supplied position, size and foreground/background colors.
+     */
     void drawText(
         int16_t x,
         int16_t y,
@@ -170,6 +380,10 @@ private:
         uint16_t foreground,
         uint16_t background,
         uint8_t size);
+
+    /*
+     * Centers a string within the supplied rectangle using fixed-font dimensions.
+     */
     void drawCenteredText(
         int16_t x,
         int16_t y,
@@ -179,6 +393,10 @@ private:
         uint16_t foreground,
         uint16_t background,
         uint8_t size);
+
+    /*
+     * Draws a button with centered text, selection highlighting and an accent color.
+     */
     void drawButton(
         int16_t x,
         int16_t y,
@@ -188,39 +406,188 @@ private:
         bool selected,
         uint16_t accent);
 
+    /*
+     * Returns the control containing the supplied screen coordinates.
+     * TARGET_NONE indicates that the point lies outside the controls.
+     */
     TouchTarget hitTest(int16_t x, int16_t y) const;
+
+    /*
+     * Starts a replacement drawing on the selected endpoint and resets
+     * the recorded point list. Imported tables are reduced to editable A/B
+     * endpoints when drawing begins.
+     */
     void beginWaveformStroke(int16_t x, int16_t y);
+
+    /*
+     * Records the next stylus point and draws its connection to the
+     * previous point. The complete stroke is processed after release.
+     */
     void updateWaveformStroke(int16_t x, int16_t y);
+
+    /*
+     * Converts the recorded stroke to a conditioned waveform, aligns the
+     * endpoints and redraws their processed samples. Uploads the updated endpoint
+     * data and moves morph to the endpoint that was drawn.
+     */
     void finishWaveformStroke();
+
+    /*
+     * Selects A or B for editing and displays its waveform. The current
+     * morph target is retained.
+     */
     void selectDrawFrame(uint8_t frame);
+
+    /*
+     * Switches FREE/STEP for subsequent strokes and updates the header.
+     */
     void toggleDrawingTool();
+
+    /*
+     * Switches FIT/ABS for subsequent strokes and updates the header.
+     */
     void toggleSpanMode();
+
+    /*
+     * Copies an imported table's last frame into slot 1 and reduces the
+     * frame count to two, producing the A/B pair used for editing.
+     */
     void collapseToEditableEndpoints();
+
+    /*
+     * Maps a vertical slider position to an ADSR setting and sends changed
+     * parameters. Attack, decay and release use the nonlinear time mapping.
+     * Sustain uses a linear percentage.
+     */
     void updateEnvelopeFromTouch(TouchTarget target, int16_t y);
+
+    /*
+     * Maps a horizontal slider position to the configured morph steps
+     * and applies a changed value.
+     */
     void updateMorphFromTouch(int16_t x);
+
+    /*
+     * Updates an available A/B morph target, sends its coefficient and
+     * redraws the indicator. A countdown schedules the waveform preview.
+     */
+    void applyMorphPosition(uint16_t position);
+
+    /*
+     * Calls the action associated with a button selected by touch.
+     */
     void handleButton(TouchTarget target);
 
+    /*
+     * Zeros the selected endpoint's editor and playback samples, redraws
+     * the waveform and uploads the cleared endpoint.
+     */
     void clearWaveform();
+
+    /*
+     * Saves the current waveform frames to the selected slot and updates
+     * the slot indicator after a successful write.
+     */
     void saveSelectedPreset();
+
+    /*
+     * Requests a change to the local PLAY state and updates the control
+     * when the callback accepts it.
+     */
     void toggleAudition();
+
+    /*
+     * Requests the opposite velocity-response setting and updates the
+     * button when the callback accepts the change.
+     */
+    void toggleVelocity();
+
+    /*
+     * Selects a slot and loads it into a temporary table. A valid table
+     * is conditioned, phase aligned, displayed and uploaded. An empty slot remains
+     * selected as the destination for SAVE.
+     */
     void recallPreset(uint8_t slot);
+
+    /*
+     * Updates the five preset-file indicators through the existence callback.
+     */
     void refreshPresetAvailability();
+
+    /*
+     * Passes the selected 256-point editor array to the waveform observer callback.
+     */
     void notifyWaveformChanged();
-    void notifyEnvelopeChanged();
+
+    /*
+     * Passes the current envelope to its callback and returns the result.
+     * An unset callback returns true.
+     */
+    bool notifyEnvelopeChanged();
+
+    /*
+     * Uploads endpoint A or B through the hardware callback. A selects
+     * the first stored frame and B selects the last. A single-frame table uses
+     * that frame for both endpoints.
+     */
     bool uploadFrame(uint8_t frame);
+
+    /*
+     * Uploads A, B and the morph target in sequence. Returns true when
+     * each step succeeds, with an optional status message for the complete operation.
+     */
     bool uploadAllEndpoints(bool reportStatus);
-    bool setPlMorph(bool reportStatus);
+
+    /*
+     * Passes the current target to the morph callback and returns its result.
+     * An unset callback returns true.
+     */
+    bool setPlMorph();
+
+    /*
+     * Adds a phase index and amplitude to the stroke. When the point buffer
+     * is full, older interior points are thinned to make space for new samples.
+     */
     void appendStrokePoint(uint16_t index, int16_t amplitude);
-    void refreshMorphPreview(bool force);
+
+    /*
+     * Blends the endpoint editor arrays at the current target and draws
+     * the resulting waveform in the plot.
+     */
+    void refreshMorphPreview();
+
+    /*
+     * Returns true when the table contains multiple frames and both
+     * endpoint-ready flags are set.
+     */
     bool morphAvailable() const;
 
+    /*
+     * Converts a plot x coordinate into a bounded phase index from 0..255.
+     */
     uint16_t waveformIndexFromX(int16_t x) const;
+
+    /*
+     * Converts a plot y coordinate into signed amplitude, with positive values upward.
+     */
     int16_t amplitudeFromY(int16_t y) const;
+
+    /*
+     * Converts an editor phase index into a plot x coordinate.
+     */
     int16_t waveformXFromIndex(uint16_t index) const;
+
+    /*
+     * Converts signed amplitude into a plot y coordinate.
+     */
     int16_t waveformYFromAmplitude(int16_t amplitude) const;
+
+    /*
+     * Converts a slider x coordinate into a morph target from 0..65535.
+     */
     uint16_t morphPositionFromX(int16_t x) const;
 };
 
-} // namespace synthslate
+}
 
-#endif // SYNTHSLATE_SYNTH_GUI_H
+#endif

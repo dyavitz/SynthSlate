@@ -1,3 +1,11 @@
+/*
+ * Reads the XPT2046 touch controller over the shared display SPI bus.
+ *
+ * The driver selects the touch device and its clock rate, collects coordinate
+ * readings and restores the display settings. Filtering rejects isolated
+ * position spikes, and release debounce keeps brief contact gaps within a stroke.
+ */
+
 #include "xpt2046_touch.h"
 
 #include "synth_board_config.h"
@@ -30,22 +38,30 @@ static bool gJumpPending = false;
 static int16_t gPendingJumpX = 0;
 static int16_t gPendingJumpY = 0;
 
-// XPT2046/TSC2046 differential 12-bit conversions, power-down between reads
-// so PENIRQ is enabled again. They are SPI mode 0 commands.
 static const uint8_t kReadX = 0xD0U;
 static const uint8_t kReadY = 0x90U;
 static const uint8_t kMedianSamples = 7U;
 
+/*
+ * Selects SPI0 SS1 and the /64 clock prescaler for touch conversions.
+ */
 static void selectTouch() {
     XSpiPs_SetClkPrescaler(gSpi, XSPIPS_CLK_PRESCALE_64);
     XSpiPs_SetSlaveSelect(gSpi, SYNTH_TOUCH_SPI_SELECT);
 }
 
+/*
+ * Selects LCD SS0 and restores the /8 display clock prescaler.
+ */
 static void restoreDisplay() {
     XSpiPs_SetSlaveSelect(gSpi, SYNTH_DISPLAY_SPI_SELECT);
     XSpiPs_SetClkPrescaler(gSpi, XSPIPS_CLK_PRESCALE_8);
 }
 
+/*
+ * Sends an ADC command and two additional bytes to clock out its
+ * 12-bit result. Returns the transfer result.
+ */
 static bool transferCoordinate(uint8_t command, uint16_t *value) {
     uint8_t tx[3] = {command, 0U, 0U};
     uint8_t rx[3] = {0U, 0U, 0U};
@@ -59,6 +75,10 @@ static bool transferCoordinate(uint8_t command, uint16_t *value) {
     return true;
 }
 
+/*
+ * Sorts the seven coordinate samples so the middle element can be
+ * used as their median.
+ */
 static void sortSmall(uint16_t values[kMedianSamples]) {
     for (uint8_t i = 1U; i < kMedianSamples; ++i) {
         const uint16_t held = values[i];
@@ -71,10 +91,16 @@ static void sortSmall(uint16_t values[kMedianSamples]) {
     }
 }
 
+/*
+ * Calculates coordinate distance for the motion filter.
+ */
 static int16_t absolute16(int16_t value) {
     return (value < 0) ? static_cast<int16_t>(-value) : value;
 }
 
+/*
+ * Selects the middle of three coordinate values to reject an isolated spike.
+ */
 static int16_t medianOfThree(int16_t a, int16_t b, int16_t c) {
     if (a > b) {
         const int16_t held = a;
@@ -92,6 +118,10 @@ static int16_t medianOfThree(int16_t a, int16_t b, int16_t c) {
     return b;
 }
 
+/*
+ * Initializes position history from the accepted point and clears
+ * the pending large-movement candidate.
+ */
 static void resetMotionFilter(int16_t x, int16_t y) {
     gHistoryX[0] = x;
     gHistoryY[0] = y;
@@ -103,6 +133,10 @@ static void resetMotionFilter(int16_t x, int16_t y) {
     gLastY = y;
 }
 
+/*
+ * Adds a coordinate to the three-point history and updates the
+ * filtered position when enough samples are available.
+ */
 static void pushMotionSample(int16_t x, int16_t y) {
     if (gHistoryCount < 3U) {
         gHistoryX[gHistoryCount] = x;
@@ -133,6 +167,11 @@ static void pushMotionSample(int16_t x, int16_t y) {
     }
 }
 
+/*
+ * Tests a large movement against a second nearby sample before
+ * accepting it. Accepted coordinates pass through the temporal median
+ * and become the reported pressed position.
+ */
 static void filterMappedPoint(const TouchPoint &candidate, TouchPoint *point) {
     if (!gContactActive || (gHistoryCount == 0U)) {
         resetMotionFilter(candidate.x, candidate.y);
@@ -152,13 +191,10 @@ static void filterMappedPoint(const TouchPoint &candidate, TouchPoint *point) {
                 (absolute16(static_cast<int16_t>(candidate.y - gPendingJumpY)) <=
                  SYNTH_TOUCH_JUMP_CONFIRM_PIXELS);
             if (confirmsPending) {
-                // Two nearby readings at the new location represent a real
-                // fast move. Reset history so the old cluster cannot pull the
-                // accepted coordinate back toward the glitch boundary.
+
                 resetMotionFilter(candidate.x, candidate.y);
             } else {
-                // Hold one suspicious sample. Most XPT2046 spikes immediately
-                // return to the old path and therefore never reach the GUI.
+
                 gJumpPending = true;
                 gPendingJumpX = candidate.x;
                 gPendingJumpY = candidate.y;
@@ -174,8 +210,12 @@ static void filterMappedPoint(const TouchPoint &candidate, TouchPoint *point) {
     point->pressed = true;
 }
 
-} // namespace
+}
 
+/*
+ * Configures PENIRQ and sends initial power-down conversions that
+ * enable contact detection on the controller.
+ */
 bool synthTouchInitialize(XSpiPs *spi, XGpioPs *gpio) {
     if ((spi == 0) || (gpio == 0)) {
         return false;
@@ -192,9 +232,6 @@ bool synthTouchInitialize(XSpiPs *spi, XGpioPs *gpio) {
     XGpioPs_SetDirectionPin(gGpio, SYNTH_TOUCH_IRQ_GPIO, 0U);
     XGpioPs_SetOutputEnablePin(gGpio, SYNTH_TOUCH_IRQ_GPIO, 0U);
 
-    // Prime the controller with PD1=0, PD0=0 before relying on PENIRQ. Some
-    // XPT2046-compatible parts do not enable pen detection until they have
-    // received their first power-down conversion command.
     uint16_t ignored = 0U;
     selectTouch();
     const bool initialized =
@@ -204,11 +241,19 @@ bool synthTouchInitialize(XSpiPs *spi, XGpioPs *gpio) {
     return initialized;
 }
 
+/*
+ * Reads the active-low PENIRQ input through the attached GPIO driver.
+ */
 bool synthTouchIsPressed() {
     return (gGpio != 0) &&
            (XGpioPs_ReadPin(gGpio, SYNTH_TOUCH_IRQ_GPIO) == 0U);
 }
 
+/*
+ * Discards an initial coordinate pair, collects seven X/Y pairs
+ * and selects each axis median. Restores the display SPI settings
+ * after the conversions.
+ */
 bool synthTouchReadRaw(RawTouchPoint *point) {
     if ((point == 0) || (gSpi == 0) || !synthTouchIsPressed()) {
         return false;
@@ -221,8 +266,6 @@ bool synthTouchReadRaw(RawTouchPoint *point) {
 
     selectTouch();
 
-    // Discard one pair after changing slave/ADC channel, then median-filter
-    // seven pairs. This rejects contact noise without blurring drawn edges.
     ok = transferCoordinate(kReadY, &discarded) &&
          transferCoordinate(kReadX, &discarded);
     for (uint8_t i = 0U; (i < kMedianSamples) && ok; ++i) {
@@ -242,15 +285,25 @@ bool synthTouchReadRaw(RawTouchPoint *point) {
     return true;
 }
 
+/*
+ * Copies the calibration into the driver's coordinate-mapping structure.
+ */
 void synthTouchSetCalibration(const TouchCalibration &calibration) {
     gCalibration = calibration;
 }
 
+/*
+ * Returns the current calibration structure by reference.
+ */
 const TouchCalibration &synthTouchCalibration() {
     return gCalibration;
 }
 
-// Strong replacement for the weak display-only hook in synth_touch_port.cpp.
+/*
+ * Maps and filters successful coordinate reads. During brief contact
+ * gaps it reports the previous point as pressed. Reaching the release
+ * count clears contact state and position history.
+ */
 bool synthTouchRead(TouchPoint *point) {
     if (point == 0) {
         return false;
@@ -276,9 +329,7 @@ bool synthTouchRead(TouchPoint *point) {
 
         if (gContactActive &&
             (gReleasedPolls < SYNTH_TOUCH_RELEASE_DEBOUNCE_POLLS)) {
-            // Hold the previous point as pressed during a short IRQ dropout.
-            // The next real sample resumes the same stroke and resets this
-            // counter. At the normal 5 ms poll rate, 12 polls is about 60 ms.
+
             point->pressed = true;
         } else {
             gContactActive = false;
@@ -291,4 +342,4 @@ bool synthTouchRead(TouchPoint *point) {
     return true;
 }
 
-} // namespace synthslate
+}

@@ -1,5 +1,14 @@
--- Shifts stereo samples to and from the I2S pins.
--- This is the low-level clock and serial-data block used by i2s_audio_out.
+-- Generates I2S timing and shifts left/right samples between parallel and serial form.
+--
+-- i_mclk drives the clock divider and both shift paths. Transmit data changes
+-- on generated bit-clock falling edges, and receive data is sampled on rising
+-- edges. Counter offsets produce the one-bit I2S delay after word-select changes.
+-- The generics set the clock ratios and number of sample bits per channel.
+--
+-- Parallel transmit samples are latched at channel boundaries. Completed receive
+-- words appear on the left/right outputs. SynthSlate supplies identical transmit
+-- samples for both channels and leaves the receive outputs unconnected.
+-- i_reset_n asynchronously resets the dividers and sample registers.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -32,7 +41,7 @@ architecture rtl of i2s_transceiver is
     signal r_left_tx_data  : std_logic_vector(g_data_width-1 downto 0);
     signal r_right_tx_data : std_logic_vector(g_data_width-1 downto 0);
 begin
-    -- One process owns the generated clocks and both serial shift paths.
+
     p_shift : process(i_mclk, i_reset_n)
         variable v_sclk_count : integer := 0;
         variable v_ws_count   : integer := 0;
@@ -59,7 +68,7 @@ begin
                 if (v_ws_count < g_sclk_ws_ratio-1) then
                     v_ws_count := v_ws_count + 1;
 
-                    -- Read on the generated serial-clock rising edge.
+                    -- The condition reads the clock value from before this process schedules its toggle.
                     if (r_sclk = '0' and v_ws_count > 1 and
                         v_ws_count < g_data_width*2+2) then
                         if (r_ws = '1') then
@@ -71,7 +80,6 @@ begin
                         end if;
                     end if;
 
-                    -- Write on the generated serial-clock falling edge.
                     if (r_sclk = '1' and v_ws_count < g_data_width*2+3) then
                         if (r_ws = '1') then
                             o_sd_tx <= r_right_tx_data(g_data_width-1);

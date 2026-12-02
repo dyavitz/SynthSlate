@@ -1,3 +1,9 @@
+/*
+ * Provides init_platform and cleanup_platform from the AMD standalone
+ * application template. These functions call the platform's cache and UART
+ * setup/cleanup routines.
+ */
+
 /******************************************************************************
 * Copyright (C) 2023 Advanced Micro Devices, Inc. All Rights Reserved.
 * SPDX-License-Identifier: MIT

@@ -1,3 +1,8 @@
+/*
+ * Assigns application code, data, heap and stack to the platform memory regions.
+ * The memory map is generated for the Cortex-A9 application by the AMD tools.
+ */
+
 /******************************************************************************
 * Copyright (C) 2023 Advanced Micro Devices, Inc. All Rights Reserved.
 * SPDX-License-Identifier: MIT

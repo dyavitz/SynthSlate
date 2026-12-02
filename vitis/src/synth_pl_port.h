@@ -1,3 +1,10 @@
+/*
+ * Declares the processor interface to the FPGA audio engine.
+ *
+ * These functions upload waveforms and send note, morph, envelope and velocity
+ * changes. The GUI and MIDI receiver call this interface for hardware operations.
+ */
+
 #ifndef SYNTHSLATE_SYNTH_PL_PORT_H
 #define SYNTHSLATE_SYNTH_PL_PORT_H
 
@@ -8,12 +15,31 @@
 
 namespace synthslate {
 
-// Initializes the two AXI GPIO blocks and forces the synth to a known silent
-// state. Call this before enabling the GUI.
+/*
+ * Initializes the two AXI GPIO interfaces and the command marker state.
+ * Reads the FPGA status bits to confirm support for the waveform format.
+ * Returns true when the interface is ready for waveform and control commands.
+ */
 bool synthPlInitialize();
 
-// Uploads one processed endpoint (0=A, 1=B), waits for every write
-// acknowledgement, then waits for that endpoint's safe bank commit.
+/*
+ * Registers a callback that runs during waveform preparation and
+ * while waiting for FPGA confirmation. The application uses this callback
+ * to send MIDI notes and bends and collect pending modulation-wheel changes.
+ */
+void synthPlSetWorkHook(void (*hook)());
+
+/*
+ * Reports whether the FPGA recorded an audio frame exceeding its
+ * calculation deadline. The flag remains set until the FPGA is reset.
+ */
+bool synthPlRenderOverrun();
+
+/*
+ * Builds the pitch-dependent cycles from a 2048-sample endpoint and
+ * uploads them to endpoint 0 (A) or 1 (B). Waits for each write confirmation
+ * and the final playing-bank change. Returns true when the transfer completes.
+ */
 bool synthUploadFrameToPl(
     uint8_t frame,
     const int16_t *table,
@@ -21,22 +47,48 @@ bool synthUploadFrameToPl(
     const EnvelopeSettings *envelope,
     void *context);
 
-// Sends only a 16-bit interpolation target. The PL slews its current
-// coefficient toward this value at sample_tick; no waveform RAM is rewritten.
+/*
+ * Sends a morph target from 0..65535. The FPGA gradually moves its
+ * current coefficient toward the target. Returns true when the FPGA confirms
+ * the command.
+ */
 bool synthSetMorphPosition(uint16_t position, void *context);
 
-// Sends one already parsed MIDI channel event over the existing 32-bit
-// toggle-word AXI GPIO. Both hardware MIDI and the PLAY button use this one
-// function so they cannot lose synchronization with the PL receiver.
+/*
+ * Sends changed ADSR settings to the FPGA. Time values are limited to
+ * 1..10000 ms and sustain to 0..100 percent. Returns true when all required
+ * parameter commands have been confirmed.
+ */
+bool synthSetEnvelope(const EnvelopeSettings *envelope, void *context);
+
+/*
+ * Writes a parsed MIDI message to the FPGA event register. Note
+ * velocity is converted to amplitude gain, and pitch bend to a frequency
+ * ratio. Returns true after the event has been written and held for capture.
+ */
 bool synthSendMidiEvent(uint8_t status, uint8_t data1, uint8_t data2);
 
-// On-screen MIDI-free audition. The PL still uses its existing note allocator;
-// the PS simply injects a fixed note-on/note-off through its AXI GPIO.
+/*
+ * Enables or bypasses MIDI velocity response for the sounding voices.
+ * The FPGA applies the amplitude change gradually. Returns true when the
+ * interface supports the control and the event has been sent.
+ */
+bool synthSetVelocityEnabled(bool enabled, void *context);
+
+/*
+ * Starts or stops the fixed note used by PLAY. The local note has a
+ * separate identifier from keyboard notes. A repeated request for the current
+ * state succeeds without sending another event.
+ */
 bool synthSetAudition(bool enabled, void *context);
 
-// Sends MIDI CC 120 and 123 through the existing event path.
+/*
+ * Sends MIDI All Sound Off (CC120) and All Notes Off (CC123) on
+ * channel zero, then clears the software PLAY state. The FPGA applies
+ * these commands to all sounding voices.
+ */
 void synthAllSoundOff();
 
-} // namespace synthslate
+}
 
-#endif // SYNTHSLATE_SYNTH_PL_PORT_H
+#endif
