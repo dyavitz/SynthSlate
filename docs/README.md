@@ -13,17 +13,17 @@ command confirmations and engine status.
 
 ```mermaid
 flowchart TD
-  subgraph PS["ARM processing system"]
-    GUI["Touch input + graphical interface"]
-    MIDI["MIDI reception + parsing"]
-    PREP["WAV files + waveform processing"]
+  subgraph PS\["ARM processing system"]
+    GUI\["Touch input + graphical interface"]
+    MIDI\["MIDI reception + parsing"]
+    PREP\["WAV files + waveform processing"]
     GUI --> PREP
     MIDI -->|Modulation wheel| GUI
   end
-  subgraph PL["FPGA audio engine"]
-    ALLOC["Assign notes to voices"]
-    TABLES["Waveform memory + interpolation"]
-    VOICES["Oscillators + envelopes + mixing"]
+  subgraph PL\["FPGA audio engine"]
+    ALLOC\["Assign notes to voices"]
+    TABLES\["Waveform memory + interpolation"]
+    VOICES\["Oscillators + envelopes + mixing"]
     ALLOC --> VOICES
     VOICES -->|Phase, pitch and voice index| TABLES
     TABLES -->|Waveform sample and voice index| VOICES
@@ -33,8 +33,8 @@ flowchart TD
   GUI -->|Morph and ADSR parameters| TABLES
   PREP -->|Waveform samples| TABLES
   TABLES -->|Confirmation and status| GUI
-  VOICES --> I2S["I2S output"]
-  I2S --> DAC["DAC + analog line output"]
+  VOICES --> I2S\["I2S output"]
+  I2S --> DAC\["DAC + analog line output"]
 ```
 
 SPI connects the processor to the ILI9488 display and XPT2046 touch controller.
@@ -57,14 +57,14 @@ controls how quickly the trace follows the stylus, and the outer radius limits
 the following distance. A soft knee blends into the outer limit. This approach
 was ported to the embedded C++ touch path from AbstractQbit's
 [Radial Follow Smoothing](https://github.com/AbstractQbit/AbstractOTDPlugins/blob/master/RadialFollow/README.md).
-The radii, response time and knee are configured in `synth_board_config.h`.
+The radii, response time and knee are configured in `synth\_board\_config.h`.
 
 After release, the selected tool and span setting produce a 256-point waveform:
 
 |Setting|Effect|
 |-|-|
 |FREE tool|Follows the stylus with radial smoothing and smooths the completed curve|
-|STEP tool|Converts sustained horizontal/vertical motion into levels and corners|
+|STEP tool (in progress)|Converts sustained horizontal/vertical motion into levels and corners|
 |FREE/FIT|Fits the interval between the first and last zero crossings across the cycle|
 |STEP/FIT|Stretches the full drawn horizontal extent across the cycle|
 |ABS span|Preserves horizontal placement and fills untouched positions with zero|
@@ -92,7 +92,7 @@ their correlation. This reduces cancellation caused by a phase difference.
 For each phase position, the FPGA calculates:
 
 ```text
-output = (1 - m) * A + m * B
+output = (1 - m) \* A + m \* B
 ```
 
 The coefficient m ranges from 0 for A to 1 for B. The processor sends a new
@@ -111,7 +111,7 @@ waveform. Adding a phase increment every audio sample advances that position.
 The increment sets frequency according to:
 
 ```text
-frequency = phase_increment * 48000 / 2^24
+frequency = phase\_increment \* 48000 / 2^24
 ```
 
 A lookup table supplies the base increment for each MIDI note. Pitch bend
@@ -186,14 +186,14 @@ uses external 5 V power and 3.3 V logic signals.
 
 |KiCad file|Purpose|
 |-|-|
-|`SynthSlate_Cora_Carrier.kicad_pro`|Project settings|
-|`SynthSlate_Cora_Carrier.kicad_sch`|Circuit schematic|
-|`SynthSlate_Cora_Carrier.kicad_pcb`|Two-layer board layout|
+|`SynthSlate\_Cora\_Carrier.kicad\_pro`|Project settings|
+|`SynthSlate\_Cora\_Carrier.kicad\_sch`|Circuit schematic|
+|`SynthSlate\_Cora\_Carrier.kicad\_pcb`|Two-layer board layout|
 |`fab.zip`|Fabrication outputs|
 
 Open the project in KiCad 8.0. Standard symbol and footprint libraries provide
 the electrical components. The logo footprint is embedded in the PCB, and the
-standard 3D models use `KICAD8_3DMODEL_DIR`.
+standard 3D models use `KICAD8\_3DMODEL\_DIR`.
 
 ### Signal connections
 
@@ -205,20 +205,20 @@ The physical package-pin assignments are defined in `SynthSlate.xdc`:
 |Signal|Package pin(s)|Connection|
 |-|-|-|
 |`clk`|H16|Board 125 MHz clock|
-|`midi_uart_rxd`|R18|Isolator output to PS UART1|
-|`midi_uart_txd`|R14|PS UART1 transmit|
-|`ck_io37_SCK`|L17|Shared SPI clock|
-|`ck_io38_MOSI`|H17|Display/touch input data|
-|`ck_io39_DC`|H18|LCD data/command|
-|`ck_io40_RST`|G18|LCD reset|
-|`ck_io41_CS`|L20|LCD select, SPI0 SS0|
-|`ck_io34_TOUCH_IRQ`|P18|Touch contact indication|
-|`ck_io35_TOUCH_MISO`|N17|Touch ADC output data|
-|`ck_io36_TOUCH_CS`|M17|Touch select, SPI0 SS1|
-|`mclk[0]`, `mclk[1]`|U18, Y18|Audio master clocks|
-|`sclk[0]`, `sclk[1]`|W18, Y16|Audio bit clocks|
-|`ws[0]`, `ws[1]`|U19, Y19|Audio word selects|
-|`sd_tx`|Y17|DAC sample data|
+|`midi\_uart\_rxd`|R18|Isolator output to PS UART1|
+|`midi\_uart\_txd`|R14|PS UART1 transmit|
+|`ck\_io37\_SCK`|L17|Shared SPI clock|
+|`ck\_io38\_MOSI`|H17|Display/touch input data|
+|`ck\_io39\_DC`|H18|LCD data/command|
+|`ck\_io40\_RST`|G18|LCD reset|
+|`ck\_io41\_CS`|L20|LCD select, SPI0 SS0|
+|`ck\_io34\_TOUCH\_IRQ`|P18|Touch contact indication|
+|`ck\_io35\_TOUCH\_MISO`|N17|Touch ADC output data|
+|`ck\_io36\_TOUCH\_CS`|M17|Touch select, SPI0 SS1|
+|`mclk\[0]`, `mclk\[1]`|U18, Y18|Audio master clocks|
+|`sclk\[0]`, `sclk\[1]`|W18, Y16|Audio bit clocks|
+|`ws\[0]`, `ws\[1]`|U19, Y19|Audio word selects|
+|`sd\_tx`|Y17|DAC sample data|
 
 The [Cora master XDC](https://github.com/Digilent/digilent-xdc/blob/master/Cora-Z7-07S-Master.xdc)
 provides the board's connector-to-package-pin mapping.
