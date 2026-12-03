@@ -1,9 +1,10 @@
 /*
- * Reads and writes the five waveform presets on the SD card.
+ * Reads and writes waveform presets and touch calibration on the SD card.
  *
  * FatFS provides file access. WAV parsing converts imported samples into the
  * 2048-sample frame format, and export writes the frames as mono PCM16 data
- * with wavetable frame metadata.
+ * with wavetable frame metadata. A checked calibration record restores the
+ * touch mapping at startup.
  */
 
 #include "synth_preset_store.h"
@@ -25,6 +26,10 @@ static const uint16_t kWavePcm = 0x0001U;
 static const uint16_t kWaveFloat = 0x0003U;
 static const uint16_t kWaveExtensible = 0xFFFEU;
 static const uint32_t kExportSampleRate = 44100U;
+static const uint8_t kCalibrationVersion = 1U;
+static const uint16_t kCalibrationWidth = 480U;
+static const uint16_t kCalibrationHeight = 320U;
+static const UINT kCalibrationRecordSize = 24U;
 
 /*
  * Combines two little-endian bytes into a 16-bit WAV field.
@@ -61,6 +66,30 @@ static void writeLe32(uint8_t *bytes, uint32_t value) {
     bytes[1] = static_cast<uint8_t>((value >> 8) & 0xFFU);
     bytes[2] = static_cast<uint8_t>((value >> 16) & 0xFFU);
     bytes[3] = static_cast<uint8_t>((value >> 24) & 0xFFU);
+}
+
+/*
+ * Computes the calibration record's CRC32 over its first twenty bytes.
+ */
+static uint32_t calibrationChecksum(const uint8_t *bytes) {
+    uint32_t crc = 0xFFFFFFFFU;
+    for (uint8_t i = 0U; i < 20U; ++i) {
+        crc ^= bytes[i];
+        for (uint8_t bit = 0U; bit < 8U; ++bit) {
+            crc = (crc >> 1) ^ ((crc & 1U) ? 0xEDB88320U : 0U);
+        }
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
+/*
+ * Checks that both calibration axes describe ordered 12-bit ADC ranges.
+ */
+static bool validCalibration(const TouchCalibration *calibration) {
+    return calibration != 0 &&
+        calibration->rawXMin < calibration->rawXMax &&
+        calibration->rawYMin < calibration->rawYMax &&
+        calibration->rawXMax <= 4095U && calibration->rawYMax <= 4095U;
 }
 
 /*
@@ -534,6 +563,90 @@ bool synthPresetSave(
     char path[24];
     presetPath(slot, path);
     return saveWaveFile(path, *wavetable);
+}
+
+bool synthTouchCalibrationLoad(TouchCalibration *calibration) {
+    if (!gMounted || calibration == 0) {
+        snprintf(gMessage, sizeof(gMessage), "Touch calibration load unavailable");
+        return false;
+    }
+    FIL file;
+    const FRESULT opened = f_open(&file, SYNTH_TOUCH_CALIBRATION_FILE, FA_READ);
+    if (opened != FR_OK) {
+        snprintf(gMessage, sizeof(gMessage), "Touch calibration file unavailable (%d)",
+                 static_cast<int>(opened));
+        return false;
+    }
+    uint8_t record[kCalibrationRecordSize];
+    const bool read = f_size(&file) == kCalibrationRecordSize &&
+        readExact(&file, record, sizeof(record));
+    const FRESULT closed = f_close(&file);
+    if (!read || closed != FR_OK) {
+        snprintf(gMessage, sizeof(gMessage), "Touch calibration read failed");
+        return false;
+    }
+
+    // The byte layout avoids compiler-dependent structure padding.
+    const bool headerValid = memcmp(record, "SSTC", 4U) == 0 &&
+        record[4] == kCalibrationVersion &&
+        record[5] == SYNTH_DISPLAY_ROTATION &&
+        (record[6] & 0xF8U) == 0U && record[7] == 0U &&
+        readLe16(record + 16U) == kCalibrationWidth &&
+        readLe16(record + 18U) == kCalibrationHeight &&
+        readLe32(record + 20U) == calibrationChecksum(record);
+    const TouchCalibration loaded = {
+        readLe16(record + 8U), readLe16(record + 10U),
+        readLe16(record + 12U), readLe16(record + 14U),
+        (record[6] & 1U) != 0U, (record[6] & 2U) != 0U,
+        (record[6] & 4U) != 0U
+    };
+    if (!headerValid || !validCalibration(&loaded)) {
+        snprintf(gMessage, sizeof(gMessage), "Touch calibration file is invalid");
+        return false;
+    }
+    *calibration = loaded;
+    snprintf(gMessage, sizeof(gMessage), "Touch calibration loaded");
+    return true;
+}
+
+bool synthTouchCalibrationSave(const TouchCalibration *calibration) {
+    if (!gMounted || !validCalibration(calibration)) {
+        snprintf(gMessage, sizeof(gMessage), "Touch calibration save unavailable");
+        return false;
+    }
+    uint8_t record[kCalibrationRecordSize] = {};
+    memcpy(record, "SSTC", 4U);
+    record[4] = kCalibrationVersion;
+    record[5] = SYNTH_DISPLAY_ROTATION;
+    record[6] = static_cast<uint8_t>(
+        (calibration->swapAxes ? 1U : 0U) |
+        (calibration->invertX ? 2U : 0U) |
+        (calibration->invertY ? 4U : 0U));
+    writeLe16(record + 8U, calibration->rawXMin);
+    writeLe16(record + 10U, calibration->rawXMax);
+    writeLe16(record + 12U, calibration->rawYMin);
+    writeLe16(record + 14U, calibration->rawYMax);
+    writeLe16(record + 16U, kCalibrationWidth);
+    writeLe16(record + 18U, kCalibrationHeight);
+    writeLe32(record + 20U, calibrationChecksum(record));
+
+    FIL file;
+    const FRESULT opened = f_open(&file, SYNTH_TOUCH_CALIBRATION_FILE,
+                                 FA_CREATE_ALWAYS | FA_WRITE);
+    if (opened != FR_OK) {
+        snprintf(gMessage, sizeof(gMessage), "Touch calibration open failed (%d)",
+                 static_cast<int>(opened));
+        return false;
+    }
+    bool saved = writeExact(&file, record, sizeof(record));
+    if (saved) {
+        saved = f_sync(&file) == FR_OK;
+    }
+    const FRESULT closed = f_close(&file);
+    saved = saved && closed == FR_OK;
+    snprintf(gMessage, sizeof(gMessage), saved ? "Touch calibration saved" :
+             "Touch calibration write failed");
+    return saved;
 }
 
 /*

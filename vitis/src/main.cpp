@@ -1,9 +1,10 @@
 /*
  * Starts the standalone application and connects its hardware interfaces.
  *
- * Startup initializes the display, touch calibration, MIDI, SD access and FPGA
- * controls. The main loop reads input events and updates the GUI. Audio
- * processing continues in the FPGA at the I2S sample rate.
+ * Startup initializes the display, restores or collects touch calibration,
+ * and sets up MIDI, SD access and FPGA controls. The main loop reads input
+ * events and updates the GUI. Audio processing continues in the FPGA at the
+ * I2S sample rate.
  */
 
 #include "platform.h"
@@ -19,6 +20,7 @@
 #include "synth_midi.h"
 #include "synth_pl_port.h"
 #include "synth_preset_store.h"
+#include "synth_runtime.h"
 #include "synth_touch_port.h"
 #include "xpt2046_touch.h"
 
@@ -58,9 +60,9 @@ uint16_t clampAdc(int32_t value) {
 }
 
 /*
- * Configures PS SPI0 as a mode-0 master and selects the display at
- * the /8 clock rate. The reset and data/command GPIOs are configured as
- * outputs and set high before display initialization.
+ * Configures PS SPI0 as a mode-0 master using the LCD rate from the board
+ * header. Reset and data/command GPIOs are configured as outputs and set high
+ * before display initialization.
  */
 int initializeDisplayBus() {
     XSpiPs_Config *spiConfig =
@@ -84,7 +86,15 @@ int initializeDisplayBus() {
     if (status != XST_SUCCESS) {
         return status;
     }
-    XSpiPs_SetClkPrescaler(&gDisplaySpi, XSPIPS_CLK_PRESCALE_8);
+    const uint8_t divider = synthslate::synthSpiPrescaler(
+        spiConfig->InputClockHz, SYNTH_DISPLAY_SPI_MAX_HZ);
+    if (divider == 0U) {
+        return XST_FAILURE;
+    }
+    status = XSpiPs_SetClkPrescaler(&gDisplaySpi, divider);
+    if (status != XST_SUCCESS) {
+        return status;
+    }
     XSpiPs_SetSlaveSelect(&gDisplaySpi, SYNTH_DISPLAY_SPI_SELECT);
 
     XGpioPs_Config *gpioConfig =
@@ -264,11 +274,18 @@ bool buildCalibration(
 }
 
 /*
- * Loads the configured calibration or collects the four screen
- * targets, then installs the mapping in the touch driver.
+ * Restores a saved mapping or collects and saves the four screen targets.
+ * Disabling startup calibration uses the fixed board-header values.
  */
 bool runTouchCalibration() {
 #if SYNTH_TOUCH_RUN_CALIBRATION
+    synthslate::TouchCalibration saved;
+    if (!SYNTH_TOUCH_FORCE_CALIBRATION &&
+        synthslate::synthTouchCalibrationLoad(&saved)) {
+        synthslate::synthTouchSetCalibration(saved);
+        xil_printf("Touch calibration restored from SD.\r\n");
+        return true;
+    }
     CalibrationSample samples[4];
     for (uint8_t i = 0U; i < 4U; ++i) {
         if (!captureCalibrationPoint(i, &samples[i])) {
@@ -290,6 +307,13 @@ bool runTouchCalibration() {
                calibration.swapAxes ? 1U : 0U,
                calibration.invertX ? 1U : 0U,
                calibration.invertY ? 1U : 0U);
+    if (synthslate::synthTouchCalibrationSave(&calibration)) {
+        xil_printf("Touch calibration saved to %s.\r\n",
+                   SYNTH_TOUCH_CALIBRATION_FILE);
+    } else {
+        xil_printf("Touch calibration active for this boot. SD: %s\r\n",
+                   synthslate::synthPresetStoreMessage());
+    }
 #endif
     return true;
 }
@@ -330,9 +354,9 @@ bool gMidiMorphPending = false;
 uint16_t gMidiMorphPosition = 0U;
 
 /*
- * Processes queued MIDI during table preparation and upload. Changed
- * CC1 positions are saved for the main loop to send after the current
- * waveform command completes.
+ * Processes queued MIDI during waveform work and display transfers. Changed
+ * CC1 positions are saved for the main loop to apply after the current
+ * command or drawing operation returns.
  */
 void serviceMidiWhileUploading() {
     uint16_t position = 0U;
@@ -348,11 +372,11 @@ void serviceMidiWhileUploading() {
 /*
  * Initializes the devices, connects the GUI callbacks and uploads
  * the default waveforms. Each loop processes MIDI, touch and pending
- * preview updates, followed by a 5 ms sleep.
+ * preview transfers. Touch polling has its own 5 ms interval.
  */
 int main() {
     init_platform();
-    xil_printf("\r\nSynthSlate draw-to-sound starting...\r\n");
+    xil_printf("\r\nSynthSlate %s draw-to-sound starting...\r\n", SYNTHSLATE_VERSION);
 
     const int displayStatus = initializeDisplayBus();
     if (displayStatus != XST_SUCCESS) {
@@ -373,6 +397,11 @@ int main() {
         cleanup_platform();
         return XST_FAILURE;
     }
+
+    const bool sdReady = synthslate::synthPresetStoreInitialize();
+    xil_printf("Preset SD card: %s\r\n",
+               sdReady ? "ready" : "not ready (GUI/audio still available)");
+    xil_printf("SD: %s\r\n", synthslate::synthPresetStoreMessage());
 
     const bool touchReady =
         synthslate::synthTouchInitialize(&gDisplaySpi, &gDisplayGpio) &&
@@ -395,15 +424,12 @@ int main() {
 
     const bool midiReady = synthslate::synthMidiInitialize();
     synthslate::synthPlSetWorkHook(serviceMidiWhileUploading);
+    gDisplay.setServiceCallback(serviceMidiWhileUploading);
     xil_printf("MIDI IN (PS UART1): %s\r\n",
                midiReady ? "ready" : "not ready (PLAY still available)");
 
-    const bool sdReady = synthslate::synthPresetStoreInitialize();
-    xil_printf("Preset SD card: %s\r\n",
-               sdReady ? "ready" : "not ready (GUI/audio still available)");
-    xil_printf("SD: %s\r\n", synthslate::synthPresetStoreMessage());
-
     synthslate::GuiCallbacks callbacks = {};
+    callbacks.serviceInput = serviceMidiWhileUploading;
     callbacks.envelopeChanged = synthslate::synthSetEnvelope;
     callbacks.uploadFrameToPl = synthslate::synthUploadFrameToPl;
     callbacks.setMorphOnPl = synthslate::synthSetMorphPosition;
@@ -434,6 +460,7 @@ int main() {
         xil_printf("Audio engine: 32 voices, pitch-banded wavetables at 48 kHz.\r\n");
     }
     bool reportedOverrun = false;
+    uint32_t lastTouchUs = synthslate::synthMicros() - SYNTH_TOUCH_POLL_INTERVAL_US;
     while (true) {
         serviceMidiWhileUploading();
         if (gMidiMorphPending) {
@@ -445,12 +472,17 @@ int main() {
             reportedOverrun = true;
             xil_printf("AUDIO: missed render deadline; check FPGA timing.\r\n");
         }
-        synthslate::TouchPoint point;
-        if (touchReady && synthslate::synthTouchRead(&point)) {
-            gGui.handleTouch(point.x, point.y, point.pressed);
+        const uint32_t now = synthslate::synthMicros();
+        if (touchReady && static_cast<uint32_t>(now - lastTouchUs) >=
+                SYNTH_TOUCH_POLL_INTERVAL_US) {
+            lastTouchUs = now;
+            synthslate::TouchPoint point;
+            if (synthslate::synthTouchRead(&point)) {
+                gGui.handleTouch(point.x, point.y, point.pressed);
+            }
         }
         gGui.serviceMorphPreview();
-        usleep(5000U);
+        usleep(SYNTH_MAIN_IDLE_US);
     }
 
     cleanup_platform();

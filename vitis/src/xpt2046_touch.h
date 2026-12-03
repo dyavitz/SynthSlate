@@ -37,8 +37,8 @@ bool synthTouchIsPressed();
 /*
  * Collects seven X/Y pairs and returns the median of each coordinate.
  * An initial pair is discarded after selecting the ADC. Returns true when
- * contact is present and the SPI transfers succeed. The display's chip
- * select and SPI rate are restored after sampling.
+ * contact is present and the SPI transfers succeed. Restores the display SPI
+ * settings and leaves both chip selects inactive after sampling.
  */
 bool synthTouchReadRaw(RawTouchPoint *point);
 

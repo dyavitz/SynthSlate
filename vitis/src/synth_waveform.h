@@ -47,9 +47,12 @@ void makeDefaultWaveform(int16_t waveform[kDrawSampleCount]);
 /*
  * Converts a completed stylus stroke into a 256-point cycle. FREE joins
  * and smooths the points, while STEP produces horizontal levels and vertical
- * transitions. FIT stretches the stroke across a cycle. ABS preserves its
- * horizontal position and fills untouched positions with zero. Returns true
- * when the input stroke and output buffer are valid.
+ * transitions. FREE/FIT requires at least three centerline crossings and
+ * stretches the first-to-last interval into one cycle. Near-centerline endpoints
+ * count as boundaries, and small zero-level jitters form one crossing.
+ * STEP/FIT stretches the full stroke. ABS preserves horizontal position and
+ * fills untouched positions with zero. Returns false for invalid input or an
+ * incomplete FREE/FIT cycle, leaving the output unchanged in either case.
  */
 bool buildEditorWaveform(
     const StrokePoint *points,

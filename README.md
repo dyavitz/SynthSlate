@@ -1,5 +1,7 @@
 # SynthSlate
 
+Version **1.1.2**. See the [release notes](CHANGELOG.md) for changes.
+
 SynthSlate is a touchscreen wavetable synthesizer built around the Cora Z7-07S.
 The user draws two waveform cycles and blends between them while playing a MIDI
 keyboard. Each drawing becomes an array of amplitude samples that the oscillator
@@ -12,9 +14,10 @@ selected pair of waveforms.
 
 ## Features
 
-* **Waveform drawing:** FREE produces smoothed curves, and STEP produces horizontal
-and vertical segments. FIT stretches a stroke across a full cycle, while ABS
-preserves its horizontal position.
+* **Waveform drawing:** FREE follows the stylus with radial smoothing, and STEP
+produces horizontal and vertical segments. FREE/FIT fills a cycle between the
+first and last zero crossings and requires at least three crossings. STEP/FIT
+fits the full stroke, and ABS preserves its horizontal position.
 * **Wavetable morphing:** The FPGA blends waveform A and B continuously. The screen
 slider and MIDI modulation wheel share control of the blend.
 * **32-voice synthesis:** Independent oscillators and amplitude envelopes use shared
@@ -26,6 +29,8 @@ two semitones in either direction.
 waveform files. Exported files have been tested in Serum.
 * **Standalone operation:** The system boots from SD, and the PLAY button produces
 a test note for drawing and listening without a keyboard.
+* **Saved touch calibration:** The first calibration is stored on SD and restored
+at startup.
 
 ## Hardware
 
@@ -48,24 +53,24 @@ The project uses **Vivado 2024.2**, **Vitis Unified 2024.2** and **KiCad 8.0**.
 From the repository root in a Vivado 2024.2 terminal:
 
 ```powershell
-vivado -mode batch -source fpga/scripts/create\_proj.tcl
+vivado -mode batch -source fpga/scripts/create_proj.tcl
 ```
 
-Open `fpga/SynthSlate\_v1\_1/SynthSlate\_v1\_1.xpr` and generate the bitstream. Export
-the hardware, including that bitstream, to `vitis/hw/SynthSlate\_v1\_1.xsa` using
+Open `fpga/SynthSlate_v1_1/SynthSlate_v1_1.xpr` and generate the bitstream. Export
+the hardware, including that bitstream, to `vitis/hw/SynthSlate_v1_1.xsa` using
 the command printed by the script.
 
 From a Vitis 2024.2 terminal at the repository root:
 
 ```powershell
-vitis -s vitis/scripts/create\_vitis\_ws.py
+vitis -s vitis/scripts/create_vitis_ws.py
 ```
 
-This builds `SynthSlate\_Platform\_v1\_1` and `SynthSlate\_App\_v1\_1` in
+This builds `SynthSlate_Platform_v1_1` and `SynthSlate_App_v1_1` in
 `vitis/workspace/`. The [FPGA build guide](fpga/README.md) and
 [Vitis build guide](vitis/README.md) give the complete steps, including SD boot.
 
-Open `kicad/SynthSlate\_Cora\_Carrier.kicad\_pro` in KiCad 8.0 to work with the
+Open `kicad/SynthSlate_Cora_Carrier.kicad_pro` in KiCad 8.0 to work with the
 daughterboard. [Hardware notes](docs/README.md#hardware-and-kicad) describe its
 connections and fabrication outputs.
 
@@ -77,6 +82,11 @@ connections and fabrication outputs.
 |[vitis/](vitis/README.md)|Standalone application and platform/workspace creation script|
 |kicad/|Daughterboard schematic, PCB and fabrication files|
 |[docs/](docs/README.md)|Signal flow and design decisions|
+|[THIRD_PARTY.md](THIRD_PARTY.md)|Library credits and the radial-follow reference|
 
+## License and references
 
-
+SynthSlate project code is released under the [MIT license](LICENSE). The display
+and graphics libraries retain their original license notices.
+[THIRD_PARTY.md](THIRD_PARTY.md) lists library credits and the radial-follow
+smoothing reference.

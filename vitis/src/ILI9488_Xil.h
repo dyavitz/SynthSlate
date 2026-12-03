@@ -2,6 +2,7 @@
  * Declares ILI9488 display initialization, drawing and scrolling operations.
  * The class extends Adafruit_GFX and connects its pixel operations to the
  * selected Xilinx SPI and GPIO drivers.
+ * SynthSlate adds RGB565 row transfers and an input-service callback.
  *
  * Source: https://github.com/viktor-nikolov/ILI9488-Xilinx
  */
@@ -128,6 +129,21 @@ public:
 	void drawImage888( const uint8_t* img, uint16_t x, uint16_t y, uint16_t w, uint16_t h );
 	void drawImage565( const uint8_t* img, uint16_t x, uint16_t y, uint16_t w, uint16_t h );
 
+    /*
+     * Installs a callback called between completed SPI transfers. The callback
+     * can service MIDI and record pending controls while drawing continues.
+     * It must leave the SPI device and display state unchanged.
+     */
+    void setServiceCallback(void (*callback)());
+
+    /*
+     * Writes consecutive RGB565 pixels to one LCD row. The source uses native
+     * 16-bit values and is converted to the display's three-byte pixel format.
+     * Coordinates and length are clipped to the screen. Returns true after
+     * the complete row span has been transferred successfully.
+     */
+    bool drawRgb565Row(int16_t x, int16_t y, const uint16_t *pixels, uint16_t count);
+
 	/* Scrolling is always done along the long 480px edge of the display, regardless of rotation setting.
 	 *
 	 * The method setScrollArea() defines the scrolling area by setting how many lines on top and bottom
@@ -175,6 +191,17 @@ protected:
 #endif
 
 	u32 RSTPin = 0, DCPin = 0;
+
+    void (*serviceCallback_)() = nullptr;
+    uint32_t bytesSinceService_ = 0U;
+    bool servicing_ = false;
+    bool writeSucceeded_ = true;
+
+    /*
+     * Calls the input callback after a bounded amount of completed SPI data.
+     * A guard prevents recursive callback execution.
+     */
+    void serviceTransfer(uint32_t bytes);
 
 	inline __attribute__((always_inline)) void writeToSPI( u8 c );
 

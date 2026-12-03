@@ -5,5 +5,5 @@ IDE.log
 *.log
 *.jou
 
-# Local placement note supplied in the ZIP, not part of the repo.
+# Local hardware-export note
 hw/PLACE_XSA_HERE.txt

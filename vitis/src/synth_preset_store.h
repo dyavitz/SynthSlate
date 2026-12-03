@@ -1,8 +1,9 @@
 /*
- * Declares SD waveform-preset storage for the GUI.
+ * Declares SD waveform-preset and touch-calibration storage.
  *
  * Slots 0 through 4 correspond to preset1.wav through preset5.wav on the
  * configured FatFS volume. Each file contains one or more waveform cycles.
+ * A separate calibration file stores the display's touch-coordinate mapping.
  */
 
 #ifndef SYNTHSLATE_SYNTH_PRESET_STORE_H
@@ -11,6 +12,7 @@
 #include <stdint.h>
 
 #include "synth_waveform.h"
+#include "synth_touch_port.h"
 
 namespace synthslate {
 
@@ -52,6 +54,19 @@ bool synthPresetSave(
     uint8_t slot,
     const WavetableData *wavetable,
     void *context);
+
+/*
+ * Loads the calibration file from the mounted preset volume. Checks its
+ * version, display orientation, dimensions, ADC bounds and checksum before
+ * updating the destination. Returns false for a missing or invalid file.
+ */
+bool synthTouchCalibrationLoad(TouchCalibration *calibration);
+
+/*
+ * Saves valid ADC bounds and axis flags to the calibration file, synchronizes
+ * the SD write and closes the file. Returns true after all operations succeed.
+ */
+bool synthTouchCalibrationSave(const TouchCalibration *calibration);
 
 /*
  * Returns the status text from the latest SD operation. The text is

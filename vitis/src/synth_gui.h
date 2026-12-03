@@ -12,6 +12,8 @@
 #include <stdint.h>
 
 #include "ILI9488_Xil.h"
+#include "synth_plot.h"
+#include "synth_radial_follow.h"
 #include "synth_types.h"
 #include "synth_waveform.h"
 
@@ -20,6 +22,12 @@ namespace synthslate {
 struct GuiCallbacks {
     // Application data forwarded to each callback.
     void *context;
+
+    /*
+     * Services queued input during plot calculation. GUI changes are deferred
+     * until rendering returns so the callback cannot start another redraw.
+     */
+    void (*serviceInput)();
 
     /*
      * Receives the selected 256-point editor waveform.
@@ -136,8 +144,9 @@ public:
     void setMidiMorphPosition(uint16_t position);
 
     /*
-     * Advances the preview countdown and redraws the waveform when it
-     * expires. The main loop calls this after processing input.
+     * Advances short display transfers and starts pending morph previews at
+     * the configured refresh interval. The main loop calls this between input
+     * checks. Multiple target changes share the latest pending preview.
      */
     void serviceMorphPreview();
 
@@ -256,6 +265,8 @@ private:
     };
 
     ILI9488 &display_;
+    WaveformPlot plot_;
+    RadialFollow strokeFollower_;
     GuiCallbacks callbacks_;
     EnvelopeSettings envelope_;
     uint8_t envelopePositions_[4];
@@ -276,18 +287,23 @@ private:
     DrawingTool drawingTool_;
     SpanMode spanMode_;
     bool begun_;
+    bool wavePanelDrawn_;
     bool velocityEnabled_;
     bool envelopeSynced_;
     bool auditionEnabled_;
     bool previousPressed_;
     TouchTarget activeTarget_;
     bool showMorphPreview_;
-    uint8_t morphPreviewDelay_;
+    bool morphPreviewPending_;
+    bool morphIndicatorPending_;
+    uint32_t lastMorphPreviewUs_;
+    uint32_t lastMorphIndicatorUs_;
     uint16_t lastTouchMorphStep_;
     int16_t lastMorphKnobX_;
     int16_t lastMorphPercent_;
 
     bool strokeHasPoint_;
+    bool strokePreviousMorphPreview_;
     int16_t strokeLastX_;
     int16_t strokeLastY_;
 
@@ -309,9 +325,11 @@ private:
     void drawVelocityButton();
 
     /*
-     * Draws the waveform panel, grid, trace and endpoint tabs.
+     * Draws the panel background on first use, then updates its title, plot
+     * and endpoint tabs. A supplied message replaces the title for stroke
+     * feedback without covering the waveform or morph controls.
      */
-    void drawWaveformPanel();
+    void drawWaveformPanel(const char *message = 0);
 
     /*
      * Clears the plot and draws its phase and amplitude reference lines.
@@ -319,9 +337,14 @@ private:
     void drawWaveformGrid();
 
     /*
-     * Redraws the grid and waveform within the plot rectangle.
+     * Renders the plot in RAM and transfers its changed pixels to the LCD.
      */
     void drawWaveformPlot();
+
+    /*
+     * Builds the plot background, grid and selected trace in the RAM buffer.
+     */
+    void renderWaveformPlot();
 
     /*
      * Draws the selected waveform or morph preview. STEP endpoints use
@@ -420,15 +443,22 @@ private:
     void beginWaveformStroke(int16_t x, int16_t y);
 
     /*
-     * Records the next stylus point and draws its connection to the
-     * previous point. The complete stroke is processed after release.
+     * Filters FREE positions with the radial follower, then records and draws
+     * the resulting point. STEP uses the calibrated position directly.
      */
     void updateWaveformStroke(int16_t x, int16_t y);
 
     /*
-     * Converts the recorded stroke to a conditioned waveform, aligns the
-     * endpoints and redraws their processed samples. Uploads the updated endpoint
-     * data and moves morph to the endpoint that was drawn.
+     * Records a plot position and draws its connecting segment. Repeated FREE
+     * positions are skipped while radial following is enabled.
+     */
+    void recordWaveformPoint(int16_t x, int16_t y);
+
+    /*
+     * Includes the final accepted FREE position and builds the cycle. Rejected
+     * strokes restore the previous plot and retain the current sound and
+     * preset. Accepted strokes are conditioned, phase-aligned, redrawn and
+     * uploaded, then morph moves to the endpoint that was drawn.
      */
     void finishWaveformStroke();
 
@@ -469,7 +499,7 @@ private:
 
     /*
      * Updates an available A/B morph target, sends its coefficient and
-     * redraws the indicator. A countdown schedules the waveform preview.
+     * schedules the indicator and waveform at their display refresh intervals.
      */
     void applyMorphPosition(uint16_t position);
 
@@ -551,8 +581,8 @@ private:
     void appendStrokePoint(uint16_t index, int16_t amplitude);
 
     /*
-     * Blends the endpoint editor arrays at the current target and draws
-     * the resulting waveform in the plot.
+     * Blends the endpoint editor arrays at the current target and prepares
+     * the resulting plot for incremental transfer to the display.
      */
     void refreshMorphPreview();
 

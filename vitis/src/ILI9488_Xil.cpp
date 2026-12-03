@@ -2,6 +2,7 @@
  * Sends ILI9488 display commands and pixel data through the Xilinx SPI driver.
  * GPIO signals control display reset and data/command selection. The driver
  * implements the drawing primitives used by Adafruit_GFX.
+ * SynthSlate adds short transfer batches and RGB565 row writes.
  *
  * Source: https://github.com/viktor-nikolov/ILI9488-Xilinx
  */
@@ -37,6 +38,131 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <stdexcept>
 #include "sleep.h"
+#include "xstatus.h"
+
+#if defined(ILI9488_SPI_PS)
+namespace {
+
+/*
+ * Sends a bounded FIFO batch and drains its received bytes before ending
+ * the transfer. A received byte confirms that its eight clocks have finished.
+ * This keeps CS and D/C stable through the final byte, including short writes.
+ */
+s32 transferDisplayBytes(XSpiPs *spi, const u8 *data, u32 length) {
+    if (spi->IsBusy != 0U) {
+        return XST_DEVICE_BUSY;
+    }
+    const u32 base = spi->Config.BaseAddress;
+    spi->IsBusy = 1U;
+    while ((XSpiPs_ReadReg(base, XSPIPS_SR_OFFSET) & XSPIPS_IXR_RXNEMPTY_MASK) != 0U) {
+        (void)XSpiPs_ReadReg(base, XSPIPS_RXD_OFFSET);
+    }
+    if (XSpiPs_IsManualChipSelect(spi)) {
+        const u32 control = XSpiPs_ReadReg(base, XSPIPS_CR_OFFSET);
+        XSpiPs_WriteReg(base, XSPIPS_CR_OFFSET,
+            (control & ~XSPIPS_CR_SSCTRL_MASK) | spi->SlaveSelect);
+    }
+    XSpiPs_Enable(spi);
+
+    s32 result = XST_SUCCESS;
+    while (length != 0U && result == XST_SUCCESS) {
+        const u32 batch = (length > XSPIPS_FIFO_DEPTH)
+            ? XSPIPS_FIFO_DEPTH : length;
+        for (u32 i = 0U; i < batch; ++i) {
+            XSpiPs_WriteReg(base, XSPIPS_TXD_OFFSET, data[i]);
+        }
+        if (XSpiPs_IsManualStart(spi) && XSpiPs_IsMaster(spi)) {
+            XSpiPs_WriteReg(base, XSPIPS_CR_OFFSET,
+                XSpiPs_ReadReg(base, XSPIPS_CR_OFFSET) | XSPIPS_CR_MANSTRT_MASK);
+        }
+        for (u32 i = 0U; i < batch; ++i) {
+            u32 status;
+            do {
+                status = XSpiPs_ReadReg(base, XSPIPS_SR_OFFSET);
+                if ((status & XSPIPS_IXR_MODF_MASK) != 0U) {
+                    XSpiPs_WriteReg(base, XSPIPS_SR_OFFSET, XSPIPS_IXR_MODF_MASK);
+                    result = XST_SEND_ERROR;
+                    break;
+                }
+            } while ((status & XSPIPS_IXR_RXNEMPTY_MASK) == 0U);
+            if (result != XST_SUCCESS) {
+                break;
+            }
+            (void)XSpiPs_ReadReg(base, XSPIPS_RXD_OFFSET);
+        }
+        data += batch;
+        length -= batch;
+    }
+
+    if (XSpiPs_IsManualChipSelect(spi)) {
+        XSpiPs_WriteReg(base, XSPIPS_CR_OFFSET,
+            XSpiPs_ReadReg(base, XSPIPS_CR_OFFSET) | XSPIPS_CR_SSCTRL_MASK);
+    }
+    XSpiPs_Disable(spi);
+    spi->IsBusy = 0U;
+    return result;
+}
+
+}
+#endif
+
+void ILI9488::setServiceCallback(void (*callback)()) {
+    serviceCallback_ = callback;
+    bytesSinceService_ = 0U;
+}
+
+void ILI9488::serviceTransfer(uint32_t bytes) {
+    bytesSinceService_ += bytes;
+    if (serviceCallback_ && !servicing_ && bytesSinceService_ >= 256U) {
+        bytesSinceService_ = 0U;
+        servicing_ = true;
+        serviceCallback_();
+        servicing_ = false;
+    }
+}
+
+bool ILI9488::drawRgb565Row(
+    int16_t x, int16_t y, const uint16_t *pixels, uint16_t count) {
+    if (!pixels || count == 0U || y < 0 || y >= _height || x >= _width) {
+        return false;
+    }
+    if (x < 0) {
+        const uint32_t skip = static_cast<uint32_t>(-static_cast<int32_t>(x));
+        if (skip >= count) {
+            return false;
+        }
+        pixels += skip;
+        count = static_cast<uint16_t>(count - skip);
+        x = 0;
+    }
+    if (count > static_cast<uint16_t>(_width - x)) {
+        count = static_cast<uint16_t>(_width - x);
+    }
+    writeSucceeded_ = true;
+    setAddrWindow(x, y, x + count - 1U, y);
+    if (!writeSucceeded_) {
+        return false;
+    }
+    setPinHigh(DCPin);
+
+    uint8_t buffer[192U * 3U];
+    while (count != 0U) {
+        const uint16_t length = (count > 192U) ? 192U : count;
+        for (uint16_t i = 0U; i < length; ++i) {
+            const uint16_t color = pixels[i];
+            buffer[3U * i] = ((color >> 11) * 255U) / 31U;
+            buffer[3U * i + 1U] = (((color >> 5) & 63U) * 255U) / 63U;
+            buffer[3U * i + 2U] = ((color & 31U) * 255U) / 31U;
+        }
+        writeToSPI(buffer, length * 3U);
+        if (!writeSucceeded_) {
+            return false;
+        }
+        pixels += length;
+        count = static_cast<uint16_t>(count - length);
+    }
+    return true;
+}
 
 /*** ILI9488 controller IC command codes ***/
 #define ILI9488_NOP     0x00
@@ -394,7 +520,7 @@ void ILI9488::invertDisplay(bool i) {
 
 inline __attribute__((always_inline)) void ILI9488::writeToSPI( u8 c ) {
 #if defined(ILI9488_SPI_PS)
-	XSpiPs_PolledTransfer( SpiInstance, &c, NULL, 1 );
+	writeToSPI(&c, 1U);
 #elif defined(ILI9488_SPI_AXI)
 	writeToSPI( &c, 1 );
 #endif
@@ -407,7 +533,16 @@ void ILI9488::writeToSPI( const u8 *buff, u32 len ) {
 #if defined(ILI9488_SPI_PS)
 
 	/* Note: On Zynq-7000 SoC PS SPI has FIFO of 128 bytes. */
-	XSpiPs_PolledTransfer( SpiInstance, (u8*) buff, NULL, len );
+    while (len != 0U) {
+        const u32 count = (len > 768U) ? 768U : len;
+        if (transferDisplayBytes(SpiInstance, buff, count) != XST_SUCCESS) {
+            writeSucceeded_ = false;
+            return;
+        }
+        buff += count;
+        len -= count;
+        serviceTransfer(count);
+    }
 
 #elif defined(ILI9488_SPI_AXI)
 	/* We are using low-level functions to work with the AXI SPI because we have no benefit
@@ -445,6 +580,7 @@ void ILI9488::writeToSPI( const u8 *buff, u32 len ) {
 		 * We also must make sure that transfer is finished before we exit this function.
 		 */
 		while( !(XSpi_ReadReg(SpiInstance->BaseAddr, XSP_SR_OFFSET) & XSP_SR_TX_EMPTY_MASK) );
+		serviceTransfer(TransactionLen);
 	}
 #endif //#if defined(ILI9488_SPI_AXI)
 } //writeToSPI

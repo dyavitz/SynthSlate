@@ -13,6 +13,7 @@
 
 #include "synth_board_config.h"
 #include "synth_performance.h"
+#include "synth_runtime.h"
 
 namespace synthslate {
 namespace {
@@ -35,8 +36,8 @@ static const int16_t kWavePanelWidth = 302;
 static const int16_t kWavePanelHeight = 180;
 static const int16_t kWavePlotX = 12;
 static const int16_t kWavePlotY = 66;
-static const int16_t kWavePlotWidth = 294;
-static const int16_t kWavePlotHeight = 150;
+static const int16_t kWavePlotWidth = WaveformPlot::kWidth;
+static const int16_t kWavePlotHeight = WaveformPlot::kHeight;
 static const int16_t kFrameAX = 212;
 static const int16_t kFrameBX = 260;
 static const int16_t kFrameTabY = 46;
@@ -57,7 +58,6 @@ static const int16_t kStatusHeight = 31;
 static const int16_t kMorphTrackX = 32;
 static const int16_t kMorphTrackWidth = 416;
 static const int16_t kMorphTrackY = 301;
-static const uint8_t kMorphPreviewSettlePolls = 6U;
 
 static const uint16_t kColorBackground = 0x0841;
 static const uint16_t kColorHeader = 0x10A3;
@@ -149,17 +149,22 @@ SynthGui::SynthGui(ILI9488 &display)
       drawingTool_(DRAW_TOOL_FREE),
       spanMode_(SPAN_MODE_FIT),
       begun_(false),
+      wavePanelDrawn_(false),
       velocityEnabled_(true),
       envelopeSynced_(false),
       auditionEnabled_(false),
       previousPressed_(false),
       activeTarget_(TARGET_NONE),
       showMorphPreview_(false),
-      morphPreviewDelay_(0U),
+      morphPreviewPending_(false),
+      morphIndicatorPending_(false),
+      lastMorphPreviewUs_(0U),
+      lastMorphIndicatorUs_(0U),
       lastTouchMorphStep_(0xFFFFU),
       lastMorphKnobX_(-1),
       lastMorphPercent_(-1),
       strokeHasPoint_(false),
+      strokePreviousMorphPreview_(false),
       strokeLastX_(0),
       strokeLastY_(0) {
     memset(&callbacks_, 0, sizeof(callbacks_));
@@ -298,8 +303,8 @@ void SynthGui::handleTouch(int16_t x, int16_t y, bool pressed) {
             setStatus(envelopeSynced_ ? "PL ADSR UPDATED" :
                                         "PL ADSR UPDATE FAILED");
         } else if (activeTarget_ == TARGET_MORPH) {
-            if (morphPreviewDelay_ != 0U) {
-                morphPreviewDelay_ = 1U;
+            if (morphPreviewPending_) {
+                lastMorphPreviewUs_ = synthMicros() - SYNTH_MORPH_PREVIEW_INTERVAL_US;
             }
         }
         activeTarget_ = TARGET_NONE;
@@ -312,6 +317,7 @@ void SynthGui::handleTouch(int16_t x, int16_t y, bool pressed) {
  * Draws the panels in their screen layout order.
  */
 void SynthGui::drawWholeScreen() {
+    wavePanelDrawn_ = false;
     display_.fillScreen(kColorBackground);
     drawHeader();
     drawWaveformPanel();
@@ -351,12 +357,19 @@ void SynthGui::drawVelocityButton() {
 /*
  * Draws the frame title, grid, selected trace and A/B tabs.
  */
-void SynthGui::drawWaveformPanel() {
-    display_.fillRoundRect(kWavePanelX, kWavePanelY, kWavePanelWidth,
-                           kWavePanelHeight, 5, kColorPanel);
-    display_.drawRoundRect(kWavePanelX, kWavePanelY, kWavePanelWidth,
-                           kWavePanelHeight, 5, kColorBorder);
-    drawText(kWavePanelX + 7, kWavePanelY + 7, "DRAW FRAME",
+void SynthGui::drawWaveformPanel(const char *message) {
+    if (!wavePanelDrawn_) {
+        plot_.invalidate();
+        display_.fillRoundRect(kWavePanelX, kWavePanelY, kWavePanelWidth,
+                               kWavePanelHeight, 5, kColorPanel);
+        display_.drawRoundRect(kWavePanelX, kWavePanelY, kWavePanelWidth,
+                               kWavePanelHeight, 5, kColorBorder);
+        wavePanelDrawn_ = true;
+    }
+    display_.fillRect(kWavePanelX + 5, kWavePanelY + 4, 112, 14, kColorPanel);
+    drawText(kWavePanelX + 7, kWavePanelY + 7,
+             message != 0 ? message :
+                 (showMorphPreview_ ? "MORPH PREVIEW" : "DRAW FRAME"),
              kColorText, kColorPanel, 1U);
     drawFrameTabs();
 
@@ -367,6 +380,7 @@ void SynthGui::drawWaveformPanel() {
  * Restores the plot background and amplitude/phase reference lines.
  */
 void SynthGui::drawWaveformGrid() {
+    plot_.invalidate();
     display_.fillRect(kWavePlotX, kWavePlotY, kWavePlotWidth,
                       kWavePlotHeight, kColorPlot);
     display_.drawRect(kWavePlotX, kWavePlotY, kWavePlotWidth,
@@ -386,10 +400,25 @@ void SynthGui::drawWaveformGrid() {
 }
 
 /*
- * Clears and redraws the plot rectangle.
+ * Completes panel redraws while the LCD callback continues servicing MIDI.
  */
 void SynthGui::drawWaveformPlot() {
-    drawWaveformGrid();
+    renderWaveformPlot();
+    plot_.beginUpdate();
+    while (plot_.transferNext(display_, kWavePlotX, kWavePlotY)) {
+    }
+}
+
+void SynthGui::renderWaveformPlot() {
+    plot_.fillScreen(kColorPlot);
+    plot_.drawRect(0, 0, kWavePlotWidth, kWavePlotHeight, kColorBorder);
+    for (uint8_t division = 1U; division < 4U; ++division) {
+        const int16_t gx = (static_cast<int32_t>(kWavePlotWidth - 1) * division) / 4;
+        const int16_t gy = (static_cast<int32_t>(kWavePlotHeight - 1) * division) / 4;
+        plot_.drawFastVLine(gx, 1, kWavePlotHeight - 2, kColorGrid);
+        plot_.drawFastHLine(1, gy, kWavePlotWidth - 2,
+                           division == 2U ? kColorCyan : kColorGrid);
+    }
     drawWaveformTrace();
 }
 
@@ -419,24 +448,27 @@ void SynthGui::drawWaveformTrace() {
     const bool orthogonal = showMorphPreview_
         ? (frameOrthogonal_[0] && frameOrthogonal_[1])
         : frameOrthogonal_[activeFrame_];
-    int16_t previousX = waveformXFromIndex(0U);
-    int16_t previousY = waveformYFromAmplitude(waveform[0]);
+    int16_t previousX = waveformXFromIndex(0U) - kWavePlotX;
+    int16_t previousY = waveformYFromAmplitude(waveform[0]) - kWavePlotY;
     for (uint16_t i = 1U; i < kDrawSampleCount; ++i) {
-        const int16_t currentX = waveformXFromIndex(i);
-        const int16_t currentY = waveformYFromAmplitude(waveform[i]);
+        const int16_t currentX = waveformXFromIndex(i) - kWavePlotX;
+        const int16_t currentY = waveformYFromAmplitude(waveform[i]) - kWavePlotY;
         if (orthogonal) {
-            display_.drawLine(previousX, previousY,
+            plot_.drawLine(previousX, previousY,
                               currentX, previousY, kColorWave);
             if (currentY != previousY) {
-                display_.drawLine(currentX, previousY,
+                plot_.drawLine(currentX, previousY,
                                   currentX, currentY, kColorWave);
             }
         } else {
-            display_.drawLine(previousX, previousY,
+            plot_.drawLine(previousX, previousY,
                               currentX, currentY, kColorWave);
         }
         previousX = currentX;
         previousY = currentY;
+        if ((i & 31U) == 0U && callbacks_.serviceInput) {
+            callbacks_.serviceInput();
+        }
     }
 }
 
@@ -739,11 +771,12 @@ void SynthGui::collapseToEditableEndpoints() {
  * Resets the point list and begins a replacement trace on the selected endpoint.
  */
 void SynthGui::beginWaveformStroke(int16_t x, int16_t y) {
-    collapseToEditableEndpoints();
+    strokePreviousMorphPreview_ = showMorphPreview_;
     showMorphPreview_ = false;
-    morphPreviewDelay_ = 0U;
+    morphPreviewPending_ = false;
     strokePointCount_ = 0U;
     strokeHasPoint_ = false;
+    strokeFollower_.reset();
 
     display_.fillRect(kWavePanelX + 5, kWavePanelY + 4, 112, 14,
                       kColorPanel);
@@ -760,7 +793,8 @@ void SynthGui::beginWaveformStroke(int16_t x, int16_t y) {
 }
 
 /*
- * Records the stylus path and draws each connecting segment as input arrives.
+ * Filters in fractional screen coordinates, then rounds once before recording
+ * and drawing the point. The live trace and stored path use the same position.
  */
 void SynthGui::updateWaveformStroke(int16_t x, int16_t y) {
     x = clampCoordinate(x, kWavePlotX + 1,
@@ -768,6 +802,26 @@ void SynthGui::updateWaveformStroke(int16_t x, int16_t y) {
     y = clampCoordinate(y, kWavePlotY + 1,
                         kWavePlotY + kWavePlotHeight - 2);
 
+    if (SYNTH_FREE_RADIAL_ENABLED && drawingTool_ == DRAW_TOOL_FREE) {
+        const RadialFollowPoint followed = strokeFollower_.filter(
+            static_cast<float>(x), static_cast<float>(y), synthMicros());
+        x = clampCoordinate(static_cast<int16_t>(followed.x + 0.5f),
+                            kWavePlotX + 1, kWavePlotX + kWavePlotWidth - 2);
+        y = clampCoordinate(static_cast<int16_t>(followed.y + 0.5f),
+                            kWavePlotY + 1, kWavePlotY + kWavePlotHeight - 2);
+    }
+    recordWaveformPoint(x, y);
+}
+
+/*
+ * Stores a phase/amplitude pair and extends the live trace. Repeated FREE points
+ * are skipped after the follower rounds to the same display pixel.
+ */
+void SynthGui::recordWaveformPoint(int16_t x, int16_t y) {
+    if (SYNTH_FREE_RADIAL_ENABLED && drawingTool_ == DRAW_TOOL_FREE &&
+        strokeHasPoint_ && x == strokeLastX_ && y == strokeLastY_) {
+        return;
+    }
     const uint16_t index = waveformIndexFromX(x);
     const int16_t amplitude = amplitudeFromY(y);
     appendStrokePoint(index, amplitude);
@@ -785,22 +839,38 @@ void SynthGui::updateWaveformStroke(int16_t x, int16_t y) {
 }
 
 /*
- * Rebuilds the editor traces from the conditioned and aligned samples
- * before transferring the updated endpoint data.
+ * Validates the completed stroke before replacing any stored frames. Accepted
+ * strokes are conditioned and aligned, then the displayed trace is rebuilt
+ * from the same samples uploaded to the FPGA.
  */
 void SynthGui::finishWaveformStroke() {
     if (!strokeHasPoint_ || (strokePointCount_ == 0U)) {
         return;
+    }
+    if (SYNTH_FREE_RADIAL_ENABLED && drawingTool_ == DRAW_TOOL_FREE) {
+        const RadialFollowPoint endpoint = strokeFollower_.finish();
+        recordWaveformPoint(static_cast<int16_t>(endpoint.x + 0.5f),
+                            static_cast<int16_t>(endpoint.y + 0.5f));
     }
     strokeHasPoint_ = false;
 
     int16_t editor[kDrawSampleCount];
     if (!buildEditorWaveform(strokePoints_, strokePointCount_, drawingTool_,
                              spanMode_, editor)) {
-        setStatus("STROKE PROCESSING FAILED");
+        showMorphPreview_ = strokePreviousMorphPreview_;
+        if (showMorphPreview_) {
+            blendEditorWaveforms(editWaveforms_[0], editWaveforms_[1],
+                                 morphPosition_, previewWaveform_);
+        }
+        const bool freeFit = (drawingTool_ == DRAW_TOOL_FREE) &&
+                             (spanMode_ == SPAN_MODE_FIT);
+        drawWaveformPanel(freeFit ? "NEED 3 CROSSINGS" : "STROKE FAILED");
+        setStatus(freeFit ? "DRAW AT LEAST 3 ZERO CROSSINGS" :
+                            "STROKE PROCESSING FAILED");
         return;
     }
 
+    collapseToEditableEndpoints();
     frameReady_[activeFrame_] = true;
     frameOrthogonal_[activeFrame_] = (drawingTool_ == DRAW_TOOL_STEP);
     conditionWaveform(editor, wavetable_.frames[activeFrame_],
@@ -817,7 +887,7 @@ void SynthGui::finishWaveformStroke() {
 
     morphPosition_ = (activeFrame_ == 0U) ? 0U : kMorphPositionMax;
     showMorphPreview_ = false;
-    morphPreviewDelay_ = 0U;
+    morphPreviewPending_ = false;
 
     drawWaveformPanel();
     drawStatusArea();
@@ -847,7 +917,7 @@ void SynthGui::selectDrawFrame(uint8_t frame) {
     }
     activeFrame_ = frame;
     showMorphPreview_ = false;
-    morphPreviewDelay_ = 0U;
+    morphPreviewPending_ = false;
     drawWaveformPanel();
     char message[36];
     snprintf(message, sizeof(message), "FRAME %c SELECTED - DRAW TO REPLACE",
@@ -947,8 +1017,7 @@ void SynthGui::setMidiMorphPosition(uint16_t position) {
 }
 
 /*
- * Sends the target coefficient and updates the indicator immediately,
- * then starts the countdown for the larger waveform redraw.
+ * Sends the target coefficient and requests the next indicator and plot updates.
  */
 void SynthGui::applyMorphPosition(uint16_t position) {
     if (!morphAvailable() || position == morphPosition_) {
@@ -959,16 +1028,32 @@ void SynthGui::applyMorphPosition(uint16_t position) {
     if (!setPlMorph()) {
         setStatus("MORPH TARGET UPDATE FAILED");
     }
-    drawMorphIndicator();
-    morphPreviewDelay_ = kMorphPreviewSettlePolls;
+    morphIndicatorPending_ = true;
+    morphPreviewPending_ = true;
 }
 
 /*
- * Decrements the pending preview count on each service call.
+ * Finishes one changed pixel span per pass. A completed preview is followed
+ * by the latest requested target when its refresh interval has elapsed.
  */
 void SynthGui::serviceMorphPreview() {
-    if (morphPreviewDelay_ != 0U && activeTarget_ != TARGET_WAVEFORM &&
-        --morphPreviewDelay_ == 0U) {
+    const uint32_t now = synthMicros();
+    if (morphIndicatorPending_ &&
+        static_cast<uint32_t>(now - lastMorphIndicatorUs_) >=
+            SYNTH_MORPH_INDICATOR_INTERVAL_US) {
+        morphIndicatorPending_ = false;
+        lastMorphIndicatorUs_ = now;
+        drawMorphIndicator();
+    }
+    if (plot_.pending()) {
+        plot_.transferNext(display_, kWavePlotX, kWavePlotY);
+        return;
+    }
+    if (morphPreviewPending_ && activeTarget_ != TARGET_WAVEFORM &&
+        static_cast<uint32_t>(now - lastMorphPreviewUs_) >=
+            SYNTH_MORPH_PREVIEW_INTERVAL_US) {
+        morphPreviewPending_ = false;
+        lastMorphPreviewUs_ = now;
         refreshMorphPreview();
     }
 }
@@ -1009,7 +1094,7 @@ void SynthGui::clearWaveform() {
     wavetable_.frameCount = (frameReady_[0] && frameReady_[1]) ? 2U : 1U;
     morphPosition_ = (activeFrame_ == 0U) ? 0U : kMorphPositionMax;
     showMorphPreview_ = false;
-    morphPreviewDelay_ = 0U;
+    morphPreviewPending_ = false;
 
     drawWaveformPanel();
     drawStatusArea();
@@ -1134,7 +1219,7 @@ void SynthGui::recallPreset(uint8_t slot) {
     activeFrame_ = 0U;
     morphPosition_ = 0U;
     showMorphPreview_ = false;
-    morphPreviewDelay_ = 0U;
+    morphPreviewPending_ = false;
 
     drawWaveformPanel();
     drawStatusArea();
@@ -1248,22 +1333,25 @@ void SynthGui::appendStrokePoint(uint16_t index, int16_t amplitude) {
 }
 
 /*
- * Calculates the endpoint blend and redraws its plot and title.
+ * Captures the current endpoint blend for an incremental plot update.
  */
 void SynthGui::refreshMorphPreview() {
     if (!morphAvailable()) {
         return;
     }
 
+    if (!showMorphPreview_) {
+        display_.fillRect(kWavePanelX + 5, kWavePanelY + 4, 112, 14,
+                          kColorPanel);
+        drawText(kWavePanelX + 7, kWavePanelY + 7, "MORPH PREVIEW",
+                 kColorText, kColorPanel, 1U);
+    }
     showMorphPreview_ = true;
     blendEditorWaveforms(editWaveforms_[0], editWaveforms_[1],
                          morphPosition_, previewWaveform_);
 
-    display_.fillRect(kWavePanelX + 5, kWavePanelY + 4, 112, 14,
-                      kColorPanel);
-    drawText(kWavePanelX + 7, kWavePanelY + 7, "MORPH PREVIEW",
-             kColorText, kColorPanel, 1U);
-    drawWaveformPlot();
+    renderWaveformPlot();
+    plot_.beginUpdate();
 }
 
 /*

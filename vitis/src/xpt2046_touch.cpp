@@ -9,12 +9,15 @@
 #include "xpt2046_touch.h"
 
 #include "synth_board_config.h"
+#include "synth_runtime.h"
 #include "xstatus.h"
 
 namespace synthslate {
 namespace {
 
 static XSpiPs *gSpi = 0;
+static uint8_t gTouchPrescaler = XSPIPS_CLK_PRESCALE_64;
+static uint8_t gDisplayPrescaler = XSPIPS_CLK_PRESCALE_8;
 static XGpioPs *gGpio = 0;
 static TouchCalibration gCalibration = {
     SYNTH_TOUCH_RAW_X_MIN,
@@ -43,19 +46,38 @@ static const uint8_t kReadY = 0x90U;
 static const uint8_t kMedianSamples = 7U;
 
 /*
- * Selects SPI0 SS1 and the /64 clock prescaler for touch conversions.
+ * Raises every chip select without changing the driver's saved device.
  */
-static void selectTouch() {
-    XSpiPs_SetClkPrescaler(gSpi, XSPIPS_CLK_PRESCALE_64);
-    XSpiPs_SetSlaveSelect(gSpi, SYNTH_TOUCH_SPI_SELECT);
+static void deselectDevices() {
+    const uint32_t base = gSpi->Config.BaseAddress;
+    XSpiPs_WriteReg(base, XSPIPS_CR_OFFSET,
+        XSpiPs_ReadReg(base, XSPIPS_CR_OFFSET) | XSPIPS_CR_SSCTRL_MASK);
 }
 
 /*
- * Selects LCD SS0 and restores the /8 display clock prescaler.
+ * Disables SPI and raises both chip selects before changing the divider.
+ * Saves the next device and leaves the bus deselected until a transfer starts.
+ */
+static void prepareDevice(uint8_t select, uint8_t prescaler) {
+    XSpiPs_Disable(gSpi);
+    deselectDevices();
+    XSpiPs_SetClkPrescaler(gSpi, prescaler);
+    XSpiPs_SetSlaveSelect(gSpi, select);
+    deselectDevices();
+}
+
+/*
+ * Prepares SPI0 SS1 at the touch controller's conversion clock rate.
+ */
+static void selectTouch() {
+    prepareDevice(SYNTH_TOUCH_SPI_SELECT, gTouchPrescaler);
+}
+
+/*
+ * Restores LCD SS0 and its clock divider for the next transfer.
  */
 static void restoreDisplay() {
-    XSpiPs_SetSlaveSelect(gSpi, SYNTH_DISPLAY_SPI_SELECT);
-    XSpiPs_SetClkPrescaler(gSpi, XSPIPS_CLK_PRESCALE_8);
+    prepareDevice(SYNTH_DISPLAY_SPI_SELECT, gDisplayPrescaler);
 }
 
 /*
@@ -218,6 +240,11 @@ static void filterMappedPoint(const TouchPoint &candidate, TouchPoint *point) {
  */
 bool synthTouchInitialize(XSpiPs *spi, XGpioPs *gpio) {
     if ((spi == 0) || (gpio == 0)) {
+        return false;
+    }
+    gTouchPrescaler = synthSpiPrescaler(spi->Config.InputClockHz, SYNTH_TOUCH_SPI_MAX_HZ);
+    gDisplayPrescaler = synthSpiPrescaler(spi->Config.InputClockHz, SYNTH_DISPLAY_SPI_MAX_HZ);
+    if (gTouchPrescaler == 0U || gDisplayPrescaler == 0U) {
         return false;
     }
     gSpi = spi;

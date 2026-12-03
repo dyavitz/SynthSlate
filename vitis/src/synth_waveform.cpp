@@ -1,8 +1,8 @@
 /*
  * Converts drawing strokes into periodic waveform samples.
  *
- * The processing includes curve smoothing, horizontal span mapping, STEP
- * corners, DC removal, resampling and phase alignment between waveform frames.
+ * The processing includes curve smoothing, zero-crossing and span mapping,
+ * STEP corners, DC removal, resampling and phase alignment between frames.
  */
 
 #include "synth_waveform.h"
@@ -286,6 +286,119 @@ static void smoothFreehand(int16_t waveform[kDrawSampleCount]) {
 }
 
 /*
+ * Finds the first and last centerline crossings in the smoothed stroke and
+ * requires at least three. A change of side is confirmed after the curve reaches
+ * 1024 amplitude units from zero. Centerline endpoints can open or close the cycle.
+ */
+static bool findFreeFitCycle(
+    const int16_t samples[kDrawSampleCount],
+    uint32_t *startQ16,
+    uint32_t *endQ16) {
+    static const int32_t kCrossingHysteresis = 1024;
+    uint32_t firstCrossingQ16 = 0U;
+    uint32_t lastCrossingQ16 = 0U;
+    uint16_t count = 0U;
+    int8_t confirmedSide = 0;
+    int8_t previousSide = 0;
+    uint16_t previousIndex = 0U;
+    uint16_t firstNonzero = 0U;
+    uint32_t candidateQ16 = 0U;
+    bool candidatePending = false;
+
+    for (uint16_t i = 0U; i < kDrawSampleCount; ++i) {
+        const int32_t value = samples[i];
+        const int8_t side = (value > 0) ? 1 : ((value < 0) ? -1 : 0);
+        if (side != 0) {
+            if (previousSide == 0) {
+                firstNonzero = i;
+            } else if (side != previousSide) {
+                if (i > previousIndex + 1U) {
+                    // A flat run at zero has one crossing at its midpoint.
+                    candidateQ16 =
+                        static_cast<uint32_t>(previousIndex + i) << 15;
+                } else {
+                    const uint32_t distance = static_cast<uint32_t>(
+                        absolute32(value - samples[previousIndex]));
+                    candidateQ16 =
+                        (static_cast<uint32_t>(previousIndex) << 16) +
+                        ((static_cast<uint32_t>(
+                            absolute32(samples[previousIndex])) << 16) /
+                         distance);
+                }
+                candidatePending = (confirmedSide != 0) &&
+                                   (side != confirmedSide);
+            }
+            previousSide = side;
+            previousIndex = i;
+        }
+
+        const int8_t strongSide = (value >= kCrossingHysteresis) ? 1 :
+            ((value <= -kCrossingHysteresis) ? -1 : 0);
+        if (strongSide == 0 || strongSide == confirmedSide) {
+            continue;
+        }
+        if (confirmedSide == 0) {
+            if (samples[0] == 0 && firstNonzero > 0U) {
+                firstCrossingQ16 =
+                    static_cast<uint32_t>(firstNonzero - 1U) << 16;
+                lastCrossingQ16 = firstCrossingQ16;
+                ++count;
+            }
+        } else if (candidatePending) {
+            if (count == 0U) {
+                firstCrossingQ16 = candidateQ16;
+            }
+            lastCrossingQ16 = candidateQ16;
+            ++count;
+        }
+        confirmedSide = strongSide;
+        candidatePending = false;
+    }
+
+    if (confirmedSide != 0 &&
+        samples[kDrawSampleCount - 1U] == 0) {
+        lastCrossingQ16 = candidatePending ? candidateQ16 :
+            (static_cast<uint32_t>(previousIndex + 1U) << 16);
+        ++count;
+    }
+    if (count < 3U || lastCrossingQ16 <= firstCrossingQ16) {
+        return false;
+    }
+    *startQ16 = firstCrossingQ16;
+    *endQ16 = lastCrossingQ16;
+    return true;
+}
+
+/*
+ * Stretches the first-to-last crossing interval into one periodic cycle.
+ * Fractional positions keep the crop on the centerline between touch samples.
+ */
+static bool fitFreehandCycle(
+    const int16_t samples[kDrawSampleCount],
+    int16_t waveform[kDrawSampleCount]) {
+    uint32_t startQ16;
+    uint32_t endQ16;
+    if (!findFreeFitCycle(samples, &startQ16, &endQ16)) {
+        return false;
+    }
+
+    const uint32_t spanQ16 = endQ16 - startQ16;
+    for (uint16_t i = 0U; i < kDrawSampleCount; ++i) {
+        // The closing zero is the next cycle's first sample.
+        const uint32_t positionQ16 = startQ16 + static_cast<uint32_t>(
+            (static_cast<uint64_t>(i) * spanQ16) / kDrawSampleCount);
+        const uint16_t left = static_cast<uint16_t>(positionQ16 >> 16);
+        const uint16_t fraction =
+            static_cast<uint16_t>(positionQ16 & 0xFFFFU);
+        const int32_t delta = samples[left + 1U] - samples[left];
+        waveform[i] = clampToInt16(samples[left] + static_cast<int32_t>(
+            (static_cast<int64_t>(delta) * fraction) >> 16));
+    }
+    waveform[0] = 0;
+    return true;
+}
+
+/*
  * Calculates the cycle mean with a wide sum and subtracts the rounded
  * mean from every sample.
  */
@@ -409,9 +522,9 @@ void makeDefaultWaveform(int16_t waveform[kDrawSampleCount]) {
 }
 
 /*
- * Converts the completed point list using the selected drawing tool
- * and horizontal mapping. STEP first simplifies the gesture into corners,
- * and FREE applies smoothing to the connected trace.
+ * Converts the completed point list using the selected tool and span. STEP
+ * simplifies the gesture into corners. FREE smooths the connected trace, then
+ * FIT crops it between the first and last confirmed zero crossings.
  */
 bool buildEditorWaveform(
     const StrokePoint *points,
@@ -422,6 +535,10 @@ bool buildEditorWaveform(
     if ((points == 0) || (pointCount == 0U) || (waveform == 0)) {
         return false;
     }
+
+    const bool freeFit = (tool == DRAW_TOOL_FREE) && (span == SPAN_MODE_FIT);
+    int16_t fitted[kDrawSampleCount];
+    int16_t *mapped = freeFit ? fitted : waveform;
 
     static const uint16_t kMaximumStepVertices = 128U;
     StrokePoint stepVertices[kMaximumStepVertices];
@@ -505,11 +622,11 @@ bool buildEditorWaveform(
 
     if (span == SPAN_MODE_ABS) {
         for (uint16_t i = 0U; i < kDrawSampleCount; ++i) {
-            waveform[i] = valid[i] ? sampled[i] : 0;
+            mapped[i] = valid[i] ? sampled[i] : 0;
         }
     } else if (minimum == maximum) {
         for (uint16_t i = 0U; i < kDrawSampleCount; ++i) {
-            waveform[i] = sampled[minimum];
+            mapped[i] = sampled[minimum];
         }
     } else {
         const uint32_t sourceSpan = maximum - minimum;
@@ -523,7 +640,7 @@ bool buildEditorWaveform(
                 left = maximum;
             }
             if ((tool == DRAW_TOOL_STEP) || (left == maximum)) {
-                waveform[i] = sampled[left];
+                mapped[i] = sampled[left];
             } else {
                 const uint16_t right = static_cast<uint16_t>(left + 1U);
                 const uint16_t fraction =
@@ -532,13 +649,25 @@ bool buildEditorWaveform(
                     static_cast<int32_t>(
                         (static_cast<int64_t>(sampled[right] - sampled[left]) *
                          fraction) >> 16);
-                waveform[i] = clampToInt16(value);
+                mapped[i] = clampToInt16(value);
             }
         }
     }
 
     if (tool == DRAW_TOOL_FREE) {
-        smoothFreehand(waveform);
+        smoothFreehand(mapped);
+    }
+    if (freeFit) {
+        // The plotted zero lies between pixel rows. Accept an endpoint within
+        // roughly one pixel and keep smoothing from moving it off that line.
+        static const int32_t kEndpointZeroTolerance = 512;
+        if (absolute32(sampled[minimum]) <= kEndpointZeroTolerance) {
+            mapped[0] = 0;
+        }
+        if (absolute32(sampled[maximum]) <= kEndpointZeroTolerance) {
+            mapped[kDrawSampleCount - 1U] = 0;
+        }
+        return fitFreehandCycle(mapped, waveform);
     }
     return true;
 }

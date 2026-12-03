@@ -80,6 +80,10 @@ or the clock wizard is acquiring lock. It releases reset after three audio-clock
 edges. Waveform-bank changes also issue a phase-reset pulse to restart oscillator
 positions at the transition.
 
+The PS SPI reference is 200 MHz from IO PLL. Software selects /8 for
+25 MHz LCD transfers and /128 for 1.5625 MHz touch conversions.
+The audio and AXI clocks are unchanged.
+
 ## File guide
 
 | File | Function |

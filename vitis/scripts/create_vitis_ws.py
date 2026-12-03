@@ -1,4 +1,4 @@
-"""Creates and builds the SynthSlate v1.1 Vitis platform and application.
+"""Creates the Vitis platform and builds the SynthSlate 1.1.2 application.
 
 Run with the Vitis 2024.2 CLI:
     vitis -s vitis/scripts/create_vitis_ws.py
