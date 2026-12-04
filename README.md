@@ -50,24 +50,24 @@ The project uses **Vivado 2024.2**, **Vitis Unified 2024.2** and **KiCad 8.0**.
 From the repository root in a Vivado 2024.2 terminal:
 
 ```powershell
-vivado -mode batch -source fpga/scripts/create\_proj.tcl
+vivado -mode batch -source fpga/scripts/create_proj.tcl
 ```
 
-Open `fpga/SynthSlate\_v1\_1/SynthSlate\_v1\_1.xpr` and generate the bitstream. Export
-the hardware, including that bitstream, to `vitis/hw/SynthSlate\_v1\_1.xsa` using
+Open `fpga/SynthSlate_v1_1/SynthSlate_v1_1.xpr` and generate the bitstream. Export
+the hardware, including that bitstream, to `vitis/hw/SynthSlate_v1_1.xsa` using
 the command printed by the script.
 
 From a Vitis 2024.2 terminal at the repository root:
 
 ```powershell
-vitis -s vitis/scripts/create\_vitis\_ws.py
+vitis -s vitis/scripts/create_vitis_ws.py
 ```
 
-This builds `SynthSlate\_Platform\_v1\_1` and `SynthSlate\_App\_v1\_1` in
+This builds `SynthSlate_Platform_v1_1` and `SynthSlate_App_v1_1` in
 `vitis/workspace/`. The [FPGA build guide](fpga/README.md) and
 [Vitis build guide](vitis/README.md) give the complete steps, including SD boot.
 
-Open `kicad/SynthSlate\_Cora\_Carrier.kicad\_pro` in KiCad 8.0 to work with the
+Open `kicad/SynthSlate_Cora_Carrier.kicad_pro` in KiCad 8.0 to work with the
 daughterboard. [Hardware notes](docs/README.md#hardware-and-kicad) describe its
 connections and fabrication outputs.
 
