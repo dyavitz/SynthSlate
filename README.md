@@ -1,4 +1,4 @@
-# SynthSlate
+# SynthSlate v1.1
 
 SynthSlate is a touchscreen wavetable synthesizer built around the Cora Z7-07S.
 The user draws two waveform cycles and blends between them while playing a MIDI
