@@ -191,12 +191,3 @@ Settings are in `synth_board_config.h`. Radii use calibrated screen pixels.
 |`UserConfig.cmake`|Sets optimization, C++ exceptions and math-library linking|
 |`lscript.ld`|Assigns executable code, data, heap and stack to platform memory|
 |`scripts/create_vitis_ws.py`|Creates and builds the platform and application|
-
-## References
-
-* AMD Vitis 2024.2: [platform creation](https://docs.amd.com/r/2024.2-English/ug1702-vitis-accelerated-reference/Create-and-Build-Platform-Component)
-and [application creation](https://docs.amd.com/r/2024.2-English/ug1702-vitis-accelerated-reference/Create-and-Build-Application-Component).
-* XilFFS 2024.2: [logical-volume mapping](https://github.com/Xilinx/embeddedsw/blob/xilinx_v2024.2/lib/sw_services/xilffs/src/ff.c).
-* AbstractQbit: [Radial Follow Smoothing](https://github.com/AbstractQbit/AbstractOTDPlugins/blob/master/RadialFollow/README.md).
-* Viktor Nikolov: [ILI9488-Xilinx display and graphics library](https://github.com/viktor-nikolov/ILI9488-Xilinx).
-
